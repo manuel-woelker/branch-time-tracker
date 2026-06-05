@@ -1,9 +1,10 @@
 use std::error::Error;
 use std::fmt::{Display, Formatter};
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
+
+use crate::pal::Pal;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Config {
@@ -16,12 +17,14 @@ impl Config {
         raw_config.try_into()
     }
 
-    pub fn load_from_path(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
+    pub fn load_from_path(pal: &dyn Pal, path: impl AsRef<Path>) -> Result<Self, ConfigError> {
         let path = path.as_ref();
-        let input = fs::read_to_string(path).map_err(|source| ConfigError::ReadFile {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let input = pal
+            .read_file_to_string(path)
+            .map_err(|source| ConfigError::ReadFile {
+                path: path.to_path_buf(),
+                source,
+            })?;
 
         Self::from_toml_str(&input)
     }
@@ -220,6 +223,8 @@ fn display_project_index(project_index: usize) -> usize {
 mod tests {
     use std::path::Path;
 
+    use crate::pal_mock::PalMock;
+
     use super::{Config, ConfigError};
 
     #[test]
@@ -325,5 +330,40 @@ mod tests {
         .expect_err("config should reject missing project path");
 
         assert!(matches!(error, ConfigError::ParseToml(_)));
+    }
+
+    #[test]
+    fn loads_config_file_through_pal() {
+        let pal = PalMock::new();
+        pal.set_file(
+            "/config.toml",
+            r#"
+            [[projects]]
+            path = "/data/projects/ocelot"
+            "#,
+        );
+
+        let config = Config::load_from_path(&pal, "/config.toml").expect("config should load");
+
+        assert_eq!(config.projects()[0].name(), "ocelot");
+        assert_eq!(
+            config.projects()[0].path(),
+            Path::new("/data/projects/ocelot")
+        );
+    }
+
+    #[test]
+    fn reports_pal_file_read_errors() {
+        let pal = PalMock::new();
+
+        let error =
+            Config::load_from_path(&pal, "/missing.toml").expect_err("config should not load");
+
+        assert!(matches!(error, ConfigError::ReadFile { .. }));
+        assert!(
+            error
+                .to_string()
+                .contains("failed to read config file '/missing.toml'")
+        );
     }
 }

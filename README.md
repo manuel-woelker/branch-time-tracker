@@ -34,9 +34,11 @@ When the currently checked out branch changes in a tracked directory, the CLI re
 Events are written to an embedded key-value store.
 The key space is organized by event date so daily summaries can be extracted efficiently without scanning unrelated history.
 
-## What might the configuration look like?
+## What does the configuration look like?
 
-The exact schema is not implemented yet, but it is expected to look roughly like this:
+The CLI reads a TOML configuration file with `[[projects]]` entries.
+Each project requires a `path`.
+The `name` field is optional; when omitted, the name is derived from the last part of the path.
 
 ```toml
 [[projects]]
@@ -44,8 +46,15 @@ name = "branch-time-tracker"
 path = "/data/projects/branch-time-tracker"
 
 [[projects]]
-name = "ocelot"
 path = "/data/projects/ocelot"
+```
+
+In this example, the second project is named `ocelot`.
+
+Print the resolved configuration with:
+
+```sh
+cargo run -- config ./branch-time-tracker.toml
 ```
 
 ## How are daily summaries produced?
@@ -74,8 +83,8 @@ The first useful version should prioritize clarity over dashboard flair:
 
 ## What is implemented today?
 
-The repository currently contains the project infrastructure and a dummy Rust CLI crate.
-No branch tracking, storage, TOML parsing, analysis, or `ratatui` UI logic has been implemented yet.
+The repository currently contains the project infrastructure, a Rust CLI crate, and basic TOML project configuration parsing.
+No branch tracking, storage, analysis, or `ratatui` UI logic has been implemented yet.
 
 Run the placeholder CLI with:
 

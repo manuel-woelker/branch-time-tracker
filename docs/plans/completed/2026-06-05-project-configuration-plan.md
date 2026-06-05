@@ -27,12 +27,12 @@ path = "/data/projects/ocelot"
 
 In the second entry, the effective project name should be `ocelot`.
 
-# What is in scope?
+# What was implemented?
 
-This plan covers configuration parsing and validation only.
-It should not implement branch tracking, event storage, daily summary analysis, or the `ratatui` UI.
+This plan implemented configuration parsing and validation only.
+It did not implement branch tracking, event storage, daily summary analysis, or the `ratatui` UI.
 
-The implementation should include enough CLI behavior to verify the configuration path end to end, such as a simple command that loads the config and prints the resolved projects.
+The implementation includes a simple `config <path>` CLI command that loads a config file and prints resolved projects as tab-separated name and path pairs.
 
 # What is out of scope?
 
@@ -98,36 +98,36 @@ cargo run -- config /path/to/branch-time-tracker.toml
 
 Expected output should include each resolved project name and path.
 
-# What is the recommended implementation order?
+# What was the implementation order?
 
-- [ ] Add `serde` and `toml` dependencies to the CLI crate.
-- [ ] Add configuration source files under `crates/cli/src`.
-- [ ] Define raw deserialization types for the TOML schema.
-- [ ] Define resolved configuration types used by the rest of the app.
-- [ ] Implement raw-to-resolved conversion with name derivation and validation.
-- [ ] Add colocated tests for parsing valid config files.
-- [ ] Add colocated tests for omitted names deriving from the last path component.
-- [ ] Add colocated tests for invalid empty names and unusable path-derived names.
-- [ ] Add a minimal CLI path that loads a config file and prints resolved projects.
-- [ ] Update `README.md` if the final command or schema differs from the current sketch.
-- [ ] Run `nao check`.
+- [x] Add `serde` and `toml` dependencies to the CLI crate.
+- [x] Add configuration source files under `crates/cli/src`.
+- [x] Define raw deserialization types for the TOML schema.
+- [x] Define resolved configuration types used by the rest of the app.
+- [x] Implement raw-to-resolved conversion with name derivation and validation.
+- [x] Add colocated tests for parsing valid config files.
+- [x] Add colocated tests for omitted names deriving from the last path component.
+- [x] Add colocated tests for invalid empty names and unusable path-derived names.
+- [x] Add a minimal CLI path that loads a config file and prints resolved projects.
+- [x] Update `README.md` if the final command or schema differs from the current sketch.
+- [x] Run `nao check`.
 
-# How should this be verified?
+# How was this verified?
 
-Verification should include both automated tests and a small manual CLI check.
+Verification included both automated tests and a small manual CLI check.
 
 Automated tests:
 
-- parse a config with explicit names
-- parse a config with omitted names
-- derive names from absolute, relative, and trailing-slash paths
-- reject empty explicit names
-- reject omitted names when the path has no usable final component
+- [x] parse a config with explicit names
+- [x] parse a config with omitted names
+- [x] derive names from absolute, relative, and trailing-slash paths
+- [x] reject empty explicit names
+- [x] reject omitted names when the path has no usable final component
 
 Manual check:
 
 ```sh
-cargo run -- config ./example-config.toml
+cargo run -- config /tmp/branch-time-tracker-config.toml
 ```
 
 Repository check:
@@ -135,6 +135,8 @@ Repository check:
 ```sh
 nao check
 ```
+
+Result: passed.
 
 # What assumptions and risks matter?
 

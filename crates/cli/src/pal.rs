@@ -1,12 +1,38 @@
 use std::fmt::Debug;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub trait Pal: Debug + Send + Sync + 'static {
     fn read_file_to_string(&self, path: &Path) -> std::io::Result<String>;
 
     fn execute_process(&self, command: &ProcessCommand) -> std::io::Result<ProcessOutput>;
+
+    fn watch_files(
+        &self,
+        paths: &[PathBuf],
+        callback: FileChangeCallback,
+    ) -> std::io::Result<Box<dyn FileWatcher>>;
 }
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct FileChangeEvent {
+    changed_files: Vec<PathBuf>,
+}
+
+impl FileChangeEvent {
+    pub fn new(changed_files: Vec<PathBuf>) -> Self {
+        Self { changed_files }
+    }
+
+    pub fn changed_files(&self) -> &[PathBuf] {
+        &self.changed_files
+    }
+}
+
+pub type FileChangeCallback = Arc<dyn Fn(FileChangeEvent) + Send + Sync + 'static>;
+
+pub trait FileWatcher: Debug + Send {}
 
 #[derive(Debug, Clone, Eq, Hash, PartialEq)]
 pub struct ProcessCommand {

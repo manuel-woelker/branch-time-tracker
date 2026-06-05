@@ -1,0 +1,96 @@
+# Branch Time Tracker
+
+`branch-time-tracker` is a Rust CLI for tracking how much time is spent on Git branches across configured projects.
+
+The intended workflow is:
+
+1. Define projects or directories in a TOML configuration file.
+2. Watch or poll each configured Git working tree.
+3. Record changes to the currently checked out branch as timestamped events.
+4. Store those events in an embedded key-value store keyed by event date.
+5. Extract and analyze the events to calculate time spent per branch per day.
+6. Display daily branch time summaries in a terminal UI built with `ratatui`.
+
+## What problem does this solve?
+
+Development time is often split across branches, repositories, reviews, experiments, and interruptions.
+This project aims to make branch-level time visible without requiring manual timers.
+
+Instead of asking the user to start and stop sessions, the tracker observes branch changes in configured Git directories and turns those changes into daily summaries.
+
+## How is tracking expected to work?
+
+The tracker will read a TOML configuration file that lists projects or directories to track.
+Each configured path should point to a Git working tree.
+
+When the currently checked out branch changes in a tracked directory, the CLI records an event containing at least:
+
+- the event timestamp
+- the event date
+- the tracked project path or project identifier
+- the previous branch, when known
+- the current branch
+
+Events are written to an embedded key-value store.
+The key space is organized by event date so daily summaries can be extracted efficiently without scanning unrelated history.
+
+## What might the configuration look like?
+
+The exact schema is not implemented yet, but it is expected to look roughly like this:
+
+```toml
+[[projects]]
+name = "branch-time-tracker"
+path = "/data/projects/branch-time-tracker"
+
+[[projects]]
+name = "ocelot"
+path = "/data/projects/ocelot"
+```
+
+## How are daily summaries produced?
+
+Daily summaries are derived from the event stream.
+For each configured project, the analyzer reconstructs branch intervals from consecutive branch-change events and groups elapsed time by date and branch.
+
+The resulting view should answer questions like:
+
+- Which branches did I work on today?
+- How much time was spent on each branch?
+- Which repositories contributed to that time?
+- Where are there gaps or ambiguous intervals?
+
+## How will the UI work?
+
+The reporting interface is planned as a terminal UI using `ratatui`.
+It should show branch time per day and make it easy to move between dates, projects, and branches.
+
+The first useful version should prioritize clarity over dashboard flair:
+
+- daily branch totals
+- project-level breakdowns
+- clear handling for unknown or incomplete intervals
+- keyboard navigation that feels natural in a terminal
+
+## What is implemented today?
+
+The repository currently contains the project infrastructure and a dummy Rust CLI crate.
+No branch tracking, storage, TOML parsing, analysis, or `ratatui` UI logic has been implemented yet.
+
+Run the placeholder CLI with:
+
+```sh
+cargo run
+```
+
+Run repository checks with:
+
+```sh
+nao check
+```
+
+If `nao` is unavailable, run:
+
+```sh
+./scripts/check-code.sh
+```

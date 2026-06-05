@@ -1,0 +1,11 @@
+[package]
+name = "branch-time-tracker"
+description = "Track time spent on Git branches and create daily summaries."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "branch-time-tracker"
+path = "src/main.rs"

@@ -4,6 +4,73 @@ use std::sync::Arc;
 
 pub trait Pal: Debug + Send + Sync + 'static {
     fn read_file_to_string(&self, path: &Path) -> std::io::Result<String>;
+
+    fn execute_process(&self, command: &ProcessCommand) -> std::io::Result<ProcessOutput>;
+}
+
+#[derive(Debug, Clone, Eq, Hash, PartialEq)]
+pub struct ProcessCommand {
+    executable: String,
+    arguments: Vec<String>,
+}
+
+impl ProcessCommand {
+    pub fn new(executable: impl Into<String>) -> Self {
+        Self {
+            executable: executable.into(),
+            arguments: Vec::new(),
+        }
+    }
+
+    pub fn with_argument(mut self, argument: impl Into<String>) -> Self {
+        self.arguments.push(argument.into());
+        self
+    }
+
+    pub fn executable(&self) -> &str {
+        &self.executable
+    }
+
+    pub fn arguments(&self) -> &[String] {
+        &self.arguments
+    }
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ProcessOutput {
+    exit_code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl ProcessOutput {
+    pub fn new(
+        exit_code: Option<i32>,
+        stdout: impl Into<String>,
+        stderr: impl Into<String>,
+    ) -> Self {
+        Self {
+            exit_code,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        }
+    }
+
+    pub fn exit_code(&self) -> Option<i32> {
+        self.exit_code
+    }
+
+    pub fn stdout(&self) -> &str {
+        &self.stdout
+    }
+
+    pub fn stderr(&self) -> &str {
+        &self.stderr
+    }
+
+    pub fn is_success(&self) -> bool {
+        self.exit_code == Some(0)
+    }
 }
 
 #[derive(Debug, Clone)]

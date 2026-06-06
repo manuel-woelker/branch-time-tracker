@@ -2,11 +2,17 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::thread;
 
 use crate::config::Config;
+use crate::database::InMemoryDatabase;
+use crate::event::BranchEvent;
 use crate::git::{CurrentBranch, current_branch};
 use crate::pal::{FileChangeEvent, PalHandle};
+use crate::tracking_engine::{EngineEvent, TrackingEngine};
+
+const DEFAULT_CONFIG_PATH: &str = "branch-time-tracker.toml";
 
 #[derive(Debug, Clone)]
 pub struct Cli {
@@ -30,17 +36,159 @@ impl Cli {
             [command, paths @ ..] if command == "watch" && !paths.is_empty() => {
                 self.watch_files(paths)
             }
-            [] => {
-                self.write_stdout_line("branch-time-tracker: no commands implemented yet");
-                ExitCode::SUCCESS
-            }
+            [] => self.run_tracker(),
             _ => {
-                self.write_stderr_line("usage: branch-time-tracker config <config-path>");
+                self.write_stderr_line("usage: branch-time-tracker");
+                self.write_stderr_line("       branch-time-tracker config <config-path>");
                 self.write_stderr_line("       branch-time-tracker branch <repository-path>");
                 self.write_stderr_line("       branch-time-tracker now");
                 self.write_stderr_line("       branch-time-tracker watch <file-path>...");
                 ExitCode::FAILURE
             }
+        }
+    }
+
+    fn run_tracker(&self) -> ExitCode {
+        let config = match Config::load_from_path(&*self.pal, DEFAULT_CONFIG_PATH) {
+            Ok(config) => config,
+            Err(error) => {
+                self.write_stderr_line(&format!("error: {error}"));
+                return ExitCode::FAILURE;
+            }
+        };
+
+        if config.projects().is_empty() {
+            self.write_stderr_line("error: no projects configured");
+            return ExitCode::FAILURE;
+        }
+
+        let mut engine = TrackingEngine::new(Box::new(InMemoryDatabase::new()));
+        let engine_sender = engine.sender();
+        let mut watchers = Vec::new();
+
+        for project in config.projects() {
+            let branch_name = match self.current_branch_name(project.path()) {
+                Ok(branch_name) => branch_name,
+                Err(error) => {
+                    self.write_stderr_line(&error);
+                    return ExitCode::FAILURE;
+                }
+            };
+
+            let event = match BranchEvent::start_watching(
+                self.pal.current_datetime(),
+                project.name(),
+                &branch_name,
+            ) {
+                Ok(event) => event,
+                Err(error) => {
+                    self.write_stderr_line(&format!("error: {error}"));
+                    return ExitCode::FAILURE;
+                }
+            };
+
+            if engine_sender
+                .send(EngineEvent::BranchEvent { event })
+                .is_err()
+            {
+                self.write_stderr_line("error: tracking engine is not receiving events");
+                return ExitCode::FAILURE;
+            }
+
+            let head_path = project.path().join(".git").join("HEAD");
+            let watcher = match self.watch_project_head(
+                project.name().to_owned(),
+                project.path().to_path_buf(),
+                head_path,
+                branch_name,
+                engine_sender.clone(),
+            ) {
+                Ok(watcher) => watcher,
+                Err(error) => {
+                    self.write_stderr_line(&format!("error: failed to watch project: {error}"));
+                    return ExitCode::FAILURE;
+                }
+            };
+            watchers.push(watcher);
+        }
+
+        if let Err(error) = engine.run_until_stopped() {
+            self.write_stderr_line(&format!("error: {error}"));
+            return ExitCode::FAILURE;
+        }
+
+        drop(watchers);
+        ExitCode::SUCCESS
+    }
+
+    fn watch_project_head(
+        &self,
+        project_name: String,
+        project_path: PathBuf,
+        head_path: PathBuf,
+        initial_branch_name: String,
+        engine_sender: crossbeam_channel::Sender<EngineEvent>,
+    ) -> std::io::Result<Box<dyn crate::pal::FileWatcher>> {
+        let pal = PalHandle::from(&self.pal);
+        let current_branch_name = Arc::new(Mutex::new(initial_branch_name));
+        let callback_current_branch_name = Arc::clone(&current_branch_name);
+
+        self.pal.watch_files(
+            &[head_path],
+            Arc::new(move |_event: FileChangeEvent| {
+                let next_branch_name = match current_branch(&*pal, &project_path) {
+                    Ok(CurrentBranch::Branch(branch_name)) => branch_name,
+                    Ok(CurrentBranch::DetachedHead) => {
+                        let _ = pal.write_stderr_line(&format!(
+                            "error: '{}' is in detached HEAD",
+                            project_path.display()
+                        ));
+                        return;
+                    }
+                    Err(error) => {
+                        let _ = pal.write_stderr_line(&format!("error: {error}"));
+                        return;
+                    }
+                };
+
+                let previous_branch_name = {
+                    let mut current_branch_name = callback_current_branch_name
+                        .lock()
+                        .expect("current branch lock should not be poisoned");
+
+                    if *current_branch_name == next_branch_name {
+                        return;
+                    }
+
+                    std::mem::replace(&mut *current_branch_name, next_branch_name.clone())
+                };
+
+                let event = match BranchEvent::switch_branch(
+                    pal.current_datetime(),
+                    &project_name,
+                    previous_branch_name,
+                    next_branch_name,
+                ) {
+                    Ok(event) => event,
+                    Err(error) => {
+                        let _ = pal.write_stderr_line(&format!("error: {error}"));
+                        return;
+                    }
+                };
+
+                let _ = engine_sender.send(EngineEvent::BranchEvent { event });
+            }),
+        )
+    }
+
+    fn current_branch_name(&self, repository_path: &Path) -> Result<String, String> {
+        match current_branch(&*self.pal, repository_path) {
+            Ok(CurrentBranch::Branch(branch_name)) => Ok(branch_name),
+            Ok(CurrentBranch::DetachedHead) => Err(format!(
+                "error: '{}' is in detached HEAD",
+                repository_path.display()
+            )),
+            Err(error) => Err(format!("error: {error}")),
         }
     }
 
@@ -143,6 +291,27 @@ mod tests {
         assert_eq!(exit_code, ExitCode::SUCCESS);
         assert_eq!(pal.take_stdout(), "ocelot\t/data/projects/ocelot\n");
         assert_eq!(pal.take_stderr(), "");
+    }
+
+    #[test]
+    fn default_command_reads_config_from_current_directory() {
+        let pal = PalMock::new();
+
+        let exit_code = Cli::new(PalHandle::new(pal.clone())).run();
+
+        assert_eq!(exit_code, ExitCode::FAILURE);
+        assert!(pal.take_stderr().contains("branch-time-tracker.toml"));
+    }
+
+    #[test]
+    fn default_command_rejects_empty_config() {
+        let pal = PalMock::new();
+        pal.set_file("branch-time-tracker.toml", "");
+
+        let exit_code = Cli::new(PalHandle::new(pal.clone())).run();
+
+        assert_eq!(exit_code, ExitCode::FAILURE);
+        assert_eq!(pal.take_stderr(), "error: no projects configured\n");
     }
 
     #[test]

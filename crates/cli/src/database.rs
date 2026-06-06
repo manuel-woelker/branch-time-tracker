@@ -3,11 +3,13 @@ use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::ops::Bound;
 
-pub trait Database {
+pub trait Database: std::fmt::Debug {
     fn store(&mut self, pairs: &[BorrowedKeyValuePair<'_>]) -> DatabaseResult<()>;
 
     fn get_range(&self, start_key: &str, end_key: &str) -> DatabaseResult<Vec<KeyValuePair>>;
 }
+
+pub type DatabaseHandle = Box<dyn Database>;
 
 pub type DatabaseResult<T> = Result<T, DatabaseError>;
 

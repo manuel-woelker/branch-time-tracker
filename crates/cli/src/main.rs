@@ -9,6 +9,7 @@ mod pal;
 #[cfg(test)]
 mod pal_mock;
 mod pal_real;
+pub mod tracking_engine;
 
 use cli::Cli;
 use pal::PalHandle;

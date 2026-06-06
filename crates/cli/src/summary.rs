@@ -36,6 +36,7 @@ impl BranchDurationSummary {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct DailyBranchSummary {
     date: NaiveDate,
+    first_event_at: Option<DateTime<Utc>>,
     branches: Vec<BranchDurationSummary>,
 }
 
@@ -48,6 +49,10 @@ impl DailyBranchSummary {
         &self.branches
     }
 
+    pub fn first_event_at(&self) -> Option<DateTime<Utc>> {
+        self.first_event_at
+    }
+
     pub fn total_duration(&self) -> Duration {
         self.branches
             .iter()
@@ -58,7 +63,14 @@ impl DailyBranchSummary {
 
 pub fn summarize_events(events: &[BranchEvent], now: DateTime<Utc>) -> Vec<DailyBranchSummary> {
     let intervals = branch_intervals(events, now);
-    summarize_intervals(&intervals)
+    let mut summaries = summarize_intervals(&intervals);
+    let first_event_by_date = first_event_by_date(events);
+
+    for summary in &mut summaries {
+        summary.first_event_at = first_event_by_date.get(&summary.date).copied();
+    }
+
+    summaries
 }
 
 pub fn branch_intervals(events: &[BranchEvent], now: DateTime<Utc>) -> Vec<BranchInterval> {
@@ -156,8 +168,29 @@ fn summarize_intervals(intervals: &[BranchInterval]) -> Vec<DailyBranchSummary> 
 
     summaries
         .into_iter()
-        .map(|(date, branches)| DailyBranchSummary { date, branches })
+        .map(|(date, branches)| DailyBranchSummary {
+            date,
+            first_event_at: None,
+            branches,
+        })
         .collect()
+}
+
+fn first_event_by_date(events: &[BranchEvent]) -> BTreeMap<NaiveDate, DateTime<Utc>> {
+    let mut first_events = BTreeMap::new();
+
+    for event in events {
+        first_events
+            .entry(event.datetime().date_naive())
+            .and_modify(|existing_datetime| {
+                if event.datetime() < *existing_datetime {
+                    *existing_datetime = event.datetime();
+                }
+            })
+            .or_insert_with(|| event.datetime());
+    }
+
+    first_events
 }
 
 fn split_interval_by_utc_day(
@@ -235,6 +268,7 @@ mod tests {
 
         assert_eq!(summaries.len(), 1);
         assert_eq!(summaries[0].date(), date(6));
+        assert_eq!(summaries[0].first_event_at(), Some(datetime(6, 9, 0)));
         assert_eq!(summaries[0].branches()[0].repository_name(), "repo");
         assert_eq!(summaries[0].branches()[0].branch_name(), "main");
         assert_eq!(
@@ -295,6 +329,24 @@ mod tests {
         );
 
         assert_eq!(summaries[0].branches()[0].duration(), Duration::minutes(15));
+    }
+
+    #[test]
+    fn records_first_event_time_for_each_day() {
+        let summaries = summarize_events(
+            &[
+                BranchEvent::start_watching(datetime(6, 10, 30), "repo", "main")
+                    .expect("event should be valid"),
+                BranchEvent::switch_branch(datetime(6, 9, 15), "repo", "main", "feature")
+                    .expect("event should be valid"),
+                BranchEvent::switch_branch(datetime(7, 8, 45), "repo", "feature", "main")
+                    .expect("event should be valid"),
+            ],
+            datetime(7, 9, 0),
+        );
+
+        assert_eq!(summaries[0].first_event_at(), Some(datetime(6, 9, 15)));
+        assert_eq!(summaries[1].first_event_at(), Some(datetime(7, 8, 45)));
     }
 
     #[test]

@@ -3,7 +3,7 @@ use std::fmt::{Display, Formatter};
 use std::io::{Stdout, stdout};
 use std::time::Duration as StdDuration;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use crossterm::event::{Event, KeyCode, poll, read};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -29,9 +29,11 @@ pub struct UiState {
 }
 
 impl UiState {
-    pub fn new(now: DateTime<Utc>, summaries: Vec<DailyBranchSummary>) -> Self {
-        let selected_date = summaries.last().map(DailyBranchSummary::date);
-
+    pub fn new(
+        now: DateTime<Utc>,
+        summaries: Vec<DailyBranchSummary>,
+        selected_date: Option<NaiveDate>,
+    ) -> Self {
         Self {
             now,
             summaries,
@@ -45,31 +47,99 @@ pub fn run_tracking_ui(
     mut now: impl FnMut() -> DateTime<Utc>,
 ) -> RunTrackingUiResult<()> {
     let mut terminal = TerminalGuard::enter()?;
+    let mut selected_date = None;
+    let mut user_selected_date = false;
 
     loop {
         engine.drain_pending()?;
         let events = engine.stored_branch_events()?;
         let current_datetime = now();
-        let state = UiState::new(
-            current_datetime,
-            summarize_events(&events, current_datetime),
-        );
+        let summaries = summarize_events(&events, current_datetime);
+        selected_date = if user_selected_date {
+            normalize_selected_date(selected_date, &summaries)
+        } else {
+            newest_date(&summaries)
+        };
+        let state = UiState::new(current_datetime, summaries, selected_date);
         terminal.draw(|frame| render(frame, &state))?;
 
-        if poll(UI_TICK)? && should_quit(read()?) {
-            break;
+        if poll(UI_TICK)? {
+            match ui_command(read()?) {
+                UiCommand::Quit => break,
+                UiCommand::SelectNewerDay => {
+                    selected_date = move_selected_date(selected_date, &state.summaries, 1);
+                    user_selected_date = true;
+                }
+                UiCommand::SelectOlderDay => {
+                    selected_date = move_selected_date(selected_date, &state.summaries, -1);
+                    user_selected_date = true;
+                }
+                UiCommand::None => {}
+            }
         }
     }
 
     Ok(())
 }
 
-fn should_quit(event: Event) -> bool {
-    matches!(
-        event,
-        Event::Key(key_event)
-            if matches!(key_event.code, KeyCode::Char('q') | KeyCode::Esc)
-    )
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum UiCommand {
+    None,
+    Quit,
+    SelectNewerDay,
+    SelectOlderDay,
+}
+
+fn ui_command(event: Event) -> UiCommand {
+    match event {
+        Event::Key(key_event) => match key_event.code {
+            KeyCode::Char('q') | KeyCode::Esc => UiCommand::Quit,
+            KeyCode::Up => UiCommand::SelectNewerDay,
+            KeyCode::Down => UiCommand::SelectOlderDay,
+            _ => UiCommand::None,
+        },
+        _ => UiCommand::None,
+    }
+}
+
+fn normalize_selected_date(
+    selected_date: Option<NaiveDate>,
+    summaries: &[DailyBranchSummary],
+) -> Option<NaiveDate> {
+    if summaries.is_empty() {
+        return None;
+    }
+
+    match selected_date {
+        Some(selected_date)
+            if summaries
+                .iter()
+                .any(|summary| summary.date() == selected_date) =>
+        {
+            Some(selected_date)
+        }
+        _ => newest_date(summaries),
+    }
+}
+
+fn newest_date(summaries: &[DailyBranchSummary]) -> Option<NaiveDate> {
+    summaries.last().map(DailyBranchSummary::date)
+}
+
+fn move_selected_date(
+    selected_date: Option<NaiveDate>,
+    summaries: &[DailyBranchSummary],
+    direction: isize,
+) -> Option<NaiveDate> {
+    let selected_date = normalize_selected_date(selected_date, summaries)?;
+    let selected_index = summaries
+        .iter()
+        .position(|summary| summary.date() == selected_date)?;
+    let next_index = selected_index
+        .saturating_add_signed(direction)
+        .min(summaries.len().saturating_sub(1));
+
+    Some(summaries[next_index].date())
 }
 
 fn render(frame: &mut Frame<'_>, state: &UiState) {
@@ -95,14 +165,15 @@ fn render(frame: &mut Frame<'_>, state: &UiState) {
 }
 
 fn header(now: DateTime<Utc>) -> Paragraph<'static> {
+    let local_now = now.with_timezone(&Local);
     Paragraph::new(format!(
         "branch-time-tracker {:>56}",
-        now.format("%Y-%m-%d %H:%M UTC")
+        local_now.format("%Y-%m-%d %H:%M %Z")
     ))
 }
 
 fn footer() -> Paragraph<'static> {
-    Paragraph::new(" q quit")
+    Paragraph::new(" up/down days  q quit")
 }
 
 fn days_panel(state: &UiState) -> Paragraph<'static> {
@@ -164,6 +235,11 @@ fn branches_panel(state: &UiState) -> Table<'static> {
 
     rows.push(Row::new(["", "", ""]));
     rows.push(Row::new([
+        Cell::from("Started"),
+        Cell::from(""),
+        Cell::from(format_optional_local_time(summary.first_event_at())),
+    ]));
+    rows.push(Row::new([
         Cell::from("Total"),
         Cell::from(""),
         Cell::from(format_duration(summary.total_duration())),
@@ -182,6 +258,16 @@ fn branches_panel(state: &UiState) -> Table<'static> {
             .style(Style::default().add_modifier(Modifier::BOLD)),
     )
     .block(panel_block(selected_date.to_string()))
+}
+
+fn format_optional_local_time(datetime: Option<DateTime<Utc>>) -> String {
+    datetime
+        .map(format_local_time)
+        .unwrap_or_else(|| "-".to_owned())
+}
+
+fn format_local_time(datetime: DateTime<Utc>) -> String {
+    datetime.with_timezone(&Local).format("%H:%M").to_string()
 }
 
 fn panel_block(title: impl Into<String>) -> Block<'static> {
@@ -287,7 +373,7 @@ mod tests {
     fn renders_empty_state() {
         let mut terminal =
             Terminal::new(TestBackend::new(80, 8)).expect("test terminal should create");
-        let state = UiState::new(datetime(14, 32), Vec::new());
+        let state = UiState::new(datetime(14, 32), Vec::new(), None);
 
         terminal
             .draw(|frame| render(frame, &state))
@@ -303,7 +389,11 @@ mod tests {
         let event = BranchEvent::start_watching(datetime(9, 0), "repo", "main")
             .expect("event should be valid");
         let summaries = summarize_events(&[event], datetime(11, 15));
-        let state = UiState::new(datetime(11, 15), summaries);
+        let state = UiState::new(
+            datetime(11, 15),
+            summaries,
+            Some(datetime(11, 15).date_naive()),
+        );
         let mut terminal =
             Terminal::new(TestBackend::new(80, 10)).expect("test terminal should create");
 
@@ -315,6 +405,8 @@ mod tests {
         assert!(output.contains("repo"));
         assert!(output.contains("main"));
         assert!(output.contains("2h 15m"));
+        assert!(output.contains("Started"));
+        assert!(output.contains(&super::format_local_time(datetime(9, 0))));
     }
 
     #[test]
@@ -322,6 +414,30 @@ mod tests {
         assert_eq!(format_duration(chrono::Duration::minutes(48)), "48m");
         assert_eq!(format_duration(chrono::Duration::minutes(60)), "1h");
         assert_eq!(format_duration(chrono::Duration::minutes(135)), "2h 15m");
+    }
+
+    #[test]
+    fn moves_selected_date_with_cursor_direction() {
+        let summaries = summarize_events(
+            &[
+                BranchEvent::start_watching(day_datetime(4, 9, 0), "repo", "main")
+                    .expect("event should be valid"),
+                BranchEvent::switch_branch(day_datetime(5, 9, 0), "repo", "main", "feature")
+                    .expect("event should be valid"),
+                BranchEvent::switch_branch(day_datetime(6, 9, 0), "repo", "feature", "main")
+                    .expect("event should be valid"),
+            ],
+            day_datetime(6, 10, 0),
+        );
+
+        let newest = Some(day_datetime(6, 10, 0).date_naive());
+        let middle = Some(day_datetime(5, 10, 0).date_naive());
+        let oldest = Some(day_datetime(4, 10, 0).date_naive());
+
+        assert_eq!(super::move_selected_date(newest, &summaries, -1), middle);
+        assert_eq!(super::move_selected_date(middle, &summaries, -1), oldest);
+        assert_eq!(super::move_selected_date(oldest, &summaries, -1), oldest);
+        assert_eq!(super::move_selected_date(oldest, &summaries, 1), middle);
     }
 
     fn buffer_to_string(buffer: &ratatui::buffer::Buffer) -> String {
@@ -333,7 +449,11 @@ mod tests {
     }
 
     fn datetime(hour: u32, minute: u32) -> chrono::DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 6, 6, hour, minute, 0)
+        day_datetime(6, hour, minute)
+    }
+
+    fn day_datetime(day: u32, hour: u32, minute: u32) -> chrono::DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 6, day, hour, minute, 0)
             .single()
             .expect("test datetime should be valid")
     }

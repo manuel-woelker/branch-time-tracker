@@ -71,26 +71,34 @@ The resulting view should answer questions like:
 
 ## How will the UI work?
 
-The reporting interface is planned as a terminal UI using `ratatui`.
-It should show branch time per day and make it easy to move between dates, projects, and branches.
+The default command opens a terminal UI using `ratatui`.
+It shows tracked days on the left and branch totals for the selected day on the right.
 
-The first useful version should prioritize clarity over dashboard flair:
+The first version prioritizes clarity over dashboard flair:
 
 - daily branch totals
 - project-level breakdowns
 - clear handling for unknown or incomplete intervals
-- keyboard navigation that feels natural in a terminal
+- `q` or `Esc` to quit
 
 ## What is implemented today?
 
-The repository currently contains the project infrastructure, a Rust CLI crate, and basic TOML project configuration parsing.
-No branch tracking, storage, analysis, or `ratatui` UI logic has been implemented yet.
+The repository currently contains:
 
-Run the placeholder CLI with:
+- TOML project configuration parsing
+- a PAL abstraction for testable file, process, watcher, and time behavior
+- Git current-branch detection
+- branch event modeling
+- in-memory key-value event storage
+- tab-delimited branch event row parsing and emitting
+- daily UTC branch-time summary calculation
+- a basic `ratatui` terminal UI
+- a synthetic demo PAL
 
-```sh
-cargo run
-```
+Run the tracker in this repository with `cargo run`.
+It reads `branch-time-tracker.toml` from the current directory.
+
+Try the synthetic demo with `cargo run -- --demo`.
 
 Run repository checks with:
 

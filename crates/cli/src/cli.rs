@@ -11,6 +11,7 @@ use crate::event::BranchEvent;
 use crate::git::{CurrentBranch, current_branch};
 use crate::pal::{FileChangeEvent, PalHandle};
 use crate::tracking_engine::{EngineEvent, TrackingEngine};
+use crate::ui::run_tracking_ui;
 
 const DEFAULT_CONFIG_PATH: &str = "branch-time-tracker.toml";
 
@@ -112,7 +113,7 @@ impl Cli {
             watchers.push(watcher);
         }
 
-        if let Err(error) = engine.run_until_stopped() {
+        if let Err(error) = run_tracking_ui(&mut engine, || self.pal.current_datetime()) {
             self.write_stderr_line(&format!("error: {error}"));
             return ExitCode::FAILURE;
         }

@@ -144,23 +144,23 @@ Completed reports can later use an explicit `EndWatching` event or a chosen repo
 
 # What is the recommended implementation order?
 
-- [ ] Add `ratatui` and terminal backend dependencies.
-- [ ] Add a tab-delimited branch event emitter for database values.
-- [ ] Add a tab-delimited branch event parser for database values.
-- [ ] Add parser/emitter tests for start, switch, and end events.
-- [ ] Add parser tests for malformed rows.
-- [ ] Add summary data types for intervals and daily branch totals.
-- [ ] Implement event stream analysis for start, switch, and end events.
-- [ ] Split intervals across UTC day boundaries.
-- [ ] Add colocated tests for single-day branch totals.
-- [ ] Add colocated tests for branch switches.
-- [ ] Add colocated tests for intervals that cross UTC day boundaries.
-- [ ] Add colocated tests for open intervals using current PAL datetime.
-- [ ] Add a basic ratatui renderer for day list plus branch totals.
-- [ ] Add a UI command path or make the main tracker path render the UI instead of printing rows.
-- [ ] Wire demo mode so `cargo run -- --demo` shows synthetic branch switches in the UI.
-- [ ] Update README usage notes if command behavior changes.
-- [ ] Run `nao check`.
+- [x] Add `ratatui` and terminal backend dependencies.
+- [x] Add a tab-delimited branch event emitter for database values.
+- [x] Add a tab-delimited branch event parser for database values.
+- [x] Add parser/emitter tests for start, switch, and end events.
+- [x] Add parser tests for malformed rows.
+- [x] Add summary data types for intervals and daily branch totals.
+- [x] Implement event stream analysis for start, switch, and end events.
+- [x] Split intervals across UTC day boundaries.
+- [x] Add colocated tests for single-day branch totals.
+- [x] Add colocated tests for branch switches.
+- [x] Add colocated tests for intervals that cross UTC day boundaries.
+- [x] Add colocated tests for open intervals using current PAL datetime.
+- [x] Add a basic ratatui renderer for day list plus branch totals.
+- [x] Add a UI command path or make the main tracker path render the UI instead of printing rows.
+- [x] Wire demo mode so `cargo run -- --demo` shows synthetic branch switches in the UI.
+- [x] Update README usage notes if command behavior changes.
+- [x] Run `nao check`.
 
 # How should this be verified?
 
@@ -189,6 +189,12 @@ Repository verification:
 ```sh
 nao check
 ```
+
+Completed verification:
+
+- `cargo test`
+- `nao check`
+- `cargo run -- --demo`
 
 # What assumptions and risks matter?
 

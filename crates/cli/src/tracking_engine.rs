@@ -3,8 +3,9 @@ use std::fmt::{Display, Formatter};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
+use crate::branch_event_row::{BranchEventRow, ParseBranchEventRowError, parse_branch_event_row};
 use crate::database::{BorrowedKeyValuePair, Database, DatabaseError, DatabaseHandle};
-use crate::event::{BranchEvent, EventKind};
+use crate::event::BranchEvent;
 
 const ALL_STORED_EVENTS_START_KEY: &str = "";
 const ALL_STORED_EVENTS_END_KEY: &str = "\u{10ffff}";
@@ -52,7 +53,6 @@ impl TrackingEngine {
     pub fn drain_pending(&mut self) -> TrackingEngineResult<()> {
         while let Ok(event) = self.receiver.try_recv() {
             let should_stop = self.handle_event(event)?;
-            self.emit_stored_events()?;
             if should_stop {
                 break;
             }
@@ -68,9 +68,8 @@ impl TrackingEngine {
     fn handle_event(&mut self, event: EngineEvent) -> TrackingEngineResult<bool> {
         match event {
             EngineEvent::BranchEvent { event } => {
-                let key = branch_event_key(&event);
-                let value = branch_event_value(&event);
-                let pair = BorrowedKeyValuePair::new(&key, &value);
+                let row = BranchEventRow::from_event(&event);
+                let pair = BorrowedKeyValuePair::new(row.key(), row.value());
                 self.database.store(&[pair])?;
                 Ok(false)
             }
@@ -89,30 +88,14 @@ impl TrackingEngine {
 
         Ok(())
     }
-}
 
-fn branch_event_key(event: &BranchEvent) -> String {
-    format!(
-        "{}:{}",
-        event.datetime().to_rfc3339(),
-        event.repository_name()
-    )
-}
-
-fn branch_event_value(event: &BranchEvent) -> String {
-    match event.kind() {
-        EventKind::StartWatching { branch_name } => {
-            format!("start_watching\t{branch_name}")
-        }
-        EventKind::SwitchBranch {
-            previous_branch,
-            current_branch,
-        } => {
-            format!("switch_branch\t{previous_branch}\t{current_branch}")
-        }
-        EventKind::EndWatching => {
-            format!("end_watching\t{}", event.current_branch())
-        }
+    pub fn stored_branch_events(&self) -> TrackingEngineResult<Vec<BranchEvent>> {
+        self.database
+            .get_range(ALL_STORED_EVENTS_START_KEY, ALL_STORED_EVENTS_END_KEY)?
+            .iter()
+            .map(parse_branch_event_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(TrackingEngineError::ParseBranchEventRow)
     }
 }
 
@@ -121,6 +104,7 @@ pub type TrackingEngineResult<T> = Result<T, TrackingEngineError>;
 #[derive(Debug)]
 pub enum TrackingEngineError {
     Database(DatabaseError),
+    ParseBranchEventRow(ParseBranchEventRowError),
 }
 
 impl Display for TrackingEngineError {
@@ -128,6 +112,9 @@ impl Display for TrackingEngineError {
         match self {
             TrackingEngineError::Database(source) => {
                 write!(formatter, "tracking engine database error: {source}")
+            }
+            TrackingEngineError::ParseBranchEventRow(source) => {
+                write!(formatter, "tracking engine event row error: {source}")
             }
         }
     }
@@ -137,6 +124,7 @@ impl Error for TrackingEngineError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             TrackingEngineError::Database(source) => Some(source),
+            TrackingEngineError::ParseBranchEventRow(source) => Some(source),
         }
     }
 }

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 
 use crate::pal::{
     FileChangeCallback, FileChangeEvent, FileWatcher, Pal, ProcessCommand, ProcessOutput,
@@ -63,10 +63,11 @@ impl Pal for PalDemo {
             .inner
             .lock()
             .expect("demo PAL lock should not be poisoned");
-        let datetime = Utc
-            .with_ymd_and_hms(2026, 6, 6, 9 + inner.datetime_index as u32, 0, 0)
+        let base_datetime = Utc
+            .with_ymd_and_hms(2026, 6, 6, 9, 0, 0)
             .single()
             .expect("demo datetime should be valid");
+        let datetime = base_datetime + ChronoDuration::minutes(inner.datetime_index);
         inner.datetime_index += 1;
         datetime
     }

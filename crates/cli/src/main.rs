@@ -1,6 +1,8 @@
 use std::process::ExitCode;
 
+mod branch_event_row;
 mod cli;
+pub mod component;
 mod config;
 pub mod database;
 pub mod event;
@@ -10,8 +12,9 @@ mod pal_demo;
 #[cfg(test)]
 mod pal_mock;
 mod pal_real;
+mod summary;
 pub mod tracking_engine;
-pub mod component;
+mod ui;
 
 use cli::Cli;
 use pal::PalHandle;

@@ -8,8 +8,6 @@ pub trait Component {
     fn children(&self) -> Vec<&dyn Component>;
 }
 
-
-
 #[cfg(test)]
 mod tests {
 
@@ -38,8 +36,7 @@ mod tests {
         }
 
         fn children(&self) -> Vec<&dyn Component> {
-            self.children.iter().map(|c| c.as_ref())
-                .collect()
+            self.children.iter().map(|c| c.as_ref()).collect()
         }
     }
 
@@ -54,10 +51,13 @@ mod tests {
         let mut component = TestComponent::new("foo");
         let child = TestComponent::new("child");
         component.add_child(child);
-        assert_eq!(component.children().iter().map(|c| c.name()).collect::<Vec<ComponentString>>(), vec!["child".to_owned()]);
+        assert_eq!(
+            component
+                .children()
+                .iter()
+                .map(|c| c.name())
+                .collect::<Vec<ComponentString>>(),
+            vec!["child".to_owned()]
+        );
     }
 }
-
-
-
-

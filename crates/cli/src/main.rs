@@ -2,6 +2,7 @@ use std::process::ExitCode;
 
 mod cli;
 mod config;
+pub mod database;
 pub mod event;
 mod git;
 mod pal;

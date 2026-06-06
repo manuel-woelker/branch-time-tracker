@@ -22,8 +22,22 @@ impl PalReal {
 }
 
 impl Pal for PalReal {
+    fn args(&self) -> Vec<String> {
+        std::env::args().skip(1).collect()
+    }
+
     fn read_file_to_string(&self, path: &Path) -> std::io::Result<String> {
         std::fs::read_to_string(path)
+    }
+
+    fn write_stdout_line(&self, line: &str) -> std::io::Result<()> {
+        println!("{line}");
+        Ok(())
+    }
+
+    fn write_stderr_line(&self, line: &str) -> std::io::Result<()> {
+        eprintln!("{line}");
+        Ok(())
     }
 
     fn execute_process(&self, command: &ProcessCommand) -> std::io::Result<ProcessOutput> {

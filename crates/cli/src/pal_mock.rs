@@ -15,9 +15,12 @@ pub struct PalMock {
 
 #[derive(Default)]
 struct PalMockInner {
+    args: Vec<String>,
     files: HashMap<PathBuf, String>,
     process_outputs: HashMap<ProcessCommand, ProcessOutput>,
     file_watchers: Vec<MockFileWatcherRegistration>,
+    stdout: String,
+    stderr: String,
 }
 
 struct MockFileWatcherRegistration {
@@ -45,6 +48,13 @@ impl PalMock {
             .insert(path.into(), content.into());
     }
 
+    pub fn set_args(&self, args: impl IntoIterator<Item = impl Into<String>>) {
+        self.inner
+            .write()
+            .expect("mock PAL lock should not be poisoned")
+            .args = args.into_iter().map(Into::into).collect();
+    }
+
     pub fn set_process_output(&self, command: ProcessCommand, output: ProcessOutput) {
         self.inner
             .write()
@@ -70,9 +80,37 @@ impl PalMock {
             callback(FileChangeEvent::new(vec![path.clone()]));
         }
     }
+
+    pub fn take_stdout(&self) -> String {
+        std::mem::take(
+            &mut self
+                .inner
+                .write()
+                .expect("mock PAL lock should not be poisoned")
+                .stdout,
+        )
+    }
+
+    pub fn take_stderr(&self) -> String {
+        std::mem::take(
+            &mut self
+                .inner
+                .write()
+                .expect("mock PAL lock should not be poisoned")
+                .stderr,
+        )
+    }
 }
 
 impl Pal for PalMock {
+    fn args(&self) -> Vec<String> {
+        self.inner
+            .read()
+            .expect("mock PAL lock should not be poisoned")
+            .args
+            .clone()
+    }
+
     fn read_file_to_string(&self, path: &Path) -> std::io::Result<String> {
         self.inner
             .read()
@@ -86,6 +124,26 @@ impl Pal for PalMock {
                     format!("file '{}' does not exist", path.display()),
                 )
             })
+    }
+
+    fn write_stdout_line(&self, line: &str) -> std::io::Result<()> {
+        let mut inner = self
+            .inner
+            .write()
+            .expect("mock PAL lock should not be poisoned");
+        inner.stdout.push_str(line);
+        inner.stdout.push('\n');
+        Ok(())
+    }
+
+    fn write_stderr_line(&self, line: &str) -> std::io::Result<()> {
+        let mut inner = self
+            .inner
+            .write()
+            .expect("mock PAL lock should not be poisoned");
+        inner.stderr.push_str(line);
+        inner.stderr.push('\n');
+        Ok(())
     }
 
     fn watch_files(

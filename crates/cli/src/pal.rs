@@ -4,7 +4,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub trait Pal: Debug + Send + Sync + 'static {
+    fn args(&self) -> Vec<String>;
+
     fn read_file_to_string(&self, path: &Path) -> std::io::Result<String>;
+
+    fn write_stdout_line(&self, line: &str) -> std::io::Result<()>;
+
+    fn write_stderr_line(&self, line: &str) -> std::io::Result<()>;
 
     fn execute_process(&self, command: &ProcessCommand) -> std::io::Result<ProcessOutput>;
 

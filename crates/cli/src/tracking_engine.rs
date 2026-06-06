@@ -3,13 +3,12 @@ use std::fmt::{Display, Formatter};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
-use crate::database::{
-    BorrowedKeyValuePair, Database, DatabaseError, DatabaseHandle, KeyValuePair,
-};
+use crate::database::{BorrowedKeyValuePair, Database, DatabaseError, DatabaseHandle};
+use crate::event::{BranchEvent, EventKind};
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum EngineEvent {
-    Store { pairs: Vec<KeyValuePair> },
+    BranchEvent { event: BranchEvent },
     Stop,
 }
 
@@ -61,15 +60,39 @@ impl TrackingEngine {
 
     fn handle_event(&mut self, event: EngineEvent) -> TrackingEngineResult<bool> {
         match event {
-            EngineEvent::Store { pairs } => {
-                let borrowed_pairs = pairs
-                    .iter()
-                    .map(|pair| BorrowedKeyValuePair::new(pair.key(), pair.value()))
-                    .collect::<Vec<_>>();
-                self.database.store(&borrowed_pairs)?;
+            EngineEvent::BranchEvent { event } => {
+                let key = branch_event_key(&event);
+                let value = branch_event_value(&event);
+                let pair = BorrowedKeyValuePair::new(&key, &value);
+                self.database.store(&[pair])?;
                 Ok(false)
             }
             EngineEvent::Stop => Ok(true),
+        }
+    }
+}
+
+fn branch_event_key(event: &BranchEvent) -> String {
+    format!(
+        "{}:{}",
+        event.datetime().to_rfc3339(),
+        event.repository_name()
+    )
+}
+
+fn branch_event_value(event: &BranchEvent) -> String {
+    match event.kind() {
+        EventKind::StartWatching { branch_name } => {
+            format!("start_watching\t{branch_name}")
+        }
+        EventKind::SwitchBranch {
+            previous_branch,
+            current_branch,
+        } => {
+            format!("switch_branch\t{previous_branch}\t{current_branch}")
+        }
+        EventKind::EndWatching => {
+            format!("end_watching\t{}", event.current_branch())
         }
     }
 }
@@ -109,6 +132,8 @@ impl From<DatabaseError> for TrackingEngineError {
 mod tests {
     use super::{EngineEvent, TrackingEngine};
     use crate::database::{InMemoryDatabase, KeyValuePair};
+    use crate::event::BranchEvent;
+    use chrono::{TimeZone, Utc};
 
     #[test]
     fn stores_events_received_through_channel() {
@@ -116,11 +141,15 @@ mod tests {
         let sender = engine.sender();
 
         sender
-            .send(EngineEvent::Store {
-                pairs: vec![
-                    KeyValuePair::new("2026-06-06T09:00:00Z:repo", "start"),
-                    KeyValuePair::new("2026-06-06T10:00:00Z:repo", "switch"),
-                ],
+            .send(EngineEvent::BranchEvent {
+                event: BranchEvent::start_watching(test_datetime(9), "repo", "main")
+                    .expect("event should be valid"),
+            })
+            .expect("engine event should send");
+        sender
+            .send(EngineEvent::BranchEvent {
+                event: BranchEvent::switch_branch(test_datetime(10), "repo", "main", "feature")
+                    .expect("event should be valid"),
             })
             .expect("engine event should send");
 
@@ -132,8 +161,11 @@ mod tests {
                 .get_range("2026-06-06", "2026-06-07")
                 .expect("stored events should load"),
             vec![
-                KeyValuePair::new("2026-06-06T09:00:00Z:repo", "start"),
-                KeyValuePair::new("2026-06-06T10:00:00Z:repo", "switch"),
+                KeyValuePair::new("2026-06-06T09:00:00+00:00:repo", "start_watching\tmain"),
+                KeyValuePair::new(
+                    "2026-06-06T10:00:00+00:00:repo",
+                    "switch_branch\tmain\tfeature"
+                ),
             ]
         );
     }
@@ -147,8 +179,9 @@ mod tests {
             .send(EngineEvent::Stop)
             .expect("engine event should send");
         sender
-            .send(EngineEvent::Store {
-                pairs: vec![KeyValuePair::new("after-stop", "ignored")],
+            .send(EngineEvent::BranchEvent {
+                event: BranchEvent::start_watching(test_datetime(9), "repo", "main")
+                    .expect("event should be valid"),
             })
             .expect("engine event should send");
 
@@ -161,5 +194,11 @@ mod tests {
                 .expect("range should load"),
             Vec::<KeyValuePair>::new()
         );
+    }
+
+    fn test_datetime(hour: u32) -> chrono::DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 6, 6, hour, 0, 0)
+            .single()
+            .expect("test datetime should be valid")
     }
 }

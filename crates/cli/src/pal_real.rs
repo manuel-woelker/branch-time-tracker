@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
+use chrono::{DateTime, Utc};
+
 use crate::pal::{
     FileChangeCallback, FileChangeEvent, FileWatcher, Pal, ProcessCommand, ProcessOutput,
 };
@@ -24,6 +26,10 @@ impl PalReal {
 impl Pal for PalReal {
     fn args(&self) -> Vec<String> {
         std::env::args().skip(1).collect()
+    }
+
+    fn current_datetime(&self) -> DateTime<Utc> {
+        Utc::now()
     }
 
     fn read_file_to_string(&self, path: &Path) -> std::io::Result<String> {

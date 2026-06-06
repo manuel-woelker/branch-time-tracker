@@ -3,8 +3,12 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
+
 pub trait Pal: Debug + Send + Sync + 'static {
     fn args(&self) -> Vec<String>;
+
+    fn current_datetime(&self) -> DateTime<Utc>;
 
     fn read_file_to_string(&self, path: &Path) -> std::io::Result<String>;
 

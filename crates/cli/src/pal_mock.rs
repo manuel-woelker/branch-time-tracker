@@ -3,6 +3,9 @@ use std::fmt::{Debug, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::SystemTime;
+
+use chrono::{DateTime, Utc};
 
 use crate::pal::{
     FileChangeCallback, FileChangeEvent, FileWatcher, Pal, ProcessCommand, ProcessOutput,
@@ -13,7 +16,6 @@ pub struct PalMock {
     inner: Arc<RwLock<PalMockInner>>,
 }
 
-#[derive(Default)]
 struct PalMockInner {
     args: Vec<String>,
     files: HashMap<PathBuf, String>,
@@ -21,6 +23,21 @@ struct PalMockInner {
     file_watchers: Vec<MockFileWatcherRegistration>,
     stdout: String,
     stderr: String,
+    current_datetime: DateTime<Utc>,
+}
+
+impl Default for PalMockInner {
+    fn default() -> Self {
+        Self {
+            args: Vec::new(),
+            files: HashMap::new(),
+            process_outputs: HashMap::new(),
+            file_watchers: Vec::new(),
+            stdout: String::new(),
+            stderr: String::new(),
+            current_datetime: DateTime::<Utc>::from(SystemTime::UNIX_EPOCH),
+        }
+    }
 }
 
 struct MockFileWatcherRegistration {
@@ -53,6 +70,13 @@ impl PalMock {
             .write()
             .expect("mock PAL lock should not be poisoned")
             .args = args.into_iter().map(Into::into).collect();
+    }
+
+    pub fn set_current_datetime(&self, current_datetime: DateTime<Utc>) {
+        self.inner
+            .write()
+            .expect("mock PAL lock should not be poisoned")
+            .current_datetime = current_datetime;
     }
 
     pub fn set_process_output(&self, command: ProcessCommand, output: ProcessOutput) {
@@ -109,6 +133,13 @@ impl Pal for PalMock {
             .expect("mock PAL lock should not be poisoned")
             .args
             .clone()
+    }
+
+    fn current_datetime(&self) -> DateTime<Utc> {
+        self.inner
+            .read()
+            .expect("mock PAL lock should not be poisoned")
+            .current_datetime
     }
 
     fn read_file_to_string(&self, path: &Path) -> std::io::Result<String> {
@@ -199,6 +230,8 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
+    use chrono::{TimeZone, Utc};
+
     use crate::pal::Pal;
 
     use super::PalMock;
@@ -259,5 +292,17 @@ mod tests {
                 .expect("changed files lock should not be poisoned")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn returns_configured_current_datetime() {
+        let pal = PalMock::new();
+        let current_datetime = Utc
+            .with_ymd_and_hms(2026, 6, 6, 14, 30, 0)
+            .single()
+            .expect("test datetime should be valid");
+        pal.set_current_datetime(current_datetime);
+
+        assert_eq!(pal.current_datetime(), current_datetime);
     }
 }

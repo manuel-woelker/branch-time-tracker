@@ -26,6 +26,7 @@ impl Cli {
             [command, repository_path] if command == "branch" => {
                 self.print_current_branch(repository_path)
             }
+            [command] if command == "now" => self.print_current_datetime(),
             [command, paths @ ..] if command == "watch" && !paths.is_empty() => {
                 self.watch_files(paths)
             }
@@ -36,10 +37,18 @@ impl Cli {
             _ => {
                 self.write_stderr_line("usage: branch-time-tracker config <config-path>");
                 self.write_stderr_line("       branch-time-tracker branch <repository-path>");
+                self.write_stderr_line("       branch-time-tracker now");
                 self.write_stderr_line("       branch-time-tracker watch <file-path>...");
                 ExitCode::FAILURE
             }
         }
+    }
+
+    fn print_current_datetime(&self) -> ExitCode {
+        let current_datetime = self.pal.current_datetime();
+        self.write_stdout_line(&current_datetime.to_rfc3339());
+        self.write_stdout_line(&current_datetime.date_naive().to_string());
+        ExitCode::SUCCESS
     }
 
     fn watch_files(&self, paths: &[String]) -> ExitCode {
@@ -146,5 +155,30 @@ mod tests {
         assert_eq!(exit_code, ExitCode::FAILURE);
         assert_eq!(pal.take_stdout(), "");
         assert!(pal.take_stderr().contains("usage: branch-time-tracker"));
+    }
+
+    #[test]
+    fn prints_current_datetime_from_pal() {
+        use chrono::{TimeZone, Utc};
+
+        let pal = PalMock::new();
+        let current_datetime = Utc
+            .with_ymd_and_hms(2026, 6, 6, 14, 30, 0)
+            .single()
+            .expect("test datetime should be valid");
+        pal.set_args(["now"]);
+        pal.set_current_datetime(current_datetime);
+
+        let exit_code = Cli::new(PalHandle::new(pal.clone())).run();
+
+        assert_eq!(exit_code, ExitCode::SUCCESS);
+        assert_eq!(
+            pal.take_stdout(),
+            format!(
+                "{}\n{}\n",
+                current_datetime.to_rfc3339(),
+                current_datetime.date_naive()
+            )
+        );
     }
 }

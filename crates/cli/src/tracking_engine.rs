@@ -6,6 +6,9 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use crate::database::{BorrowedKeyValuePair, Database, DatabaseError, DatabaseHandle};
 use crate::event::{BranchEvent, EventKind};
 
+const ALL_STORED_EVENTS_START_KEY: &str = "";
+const ALL_STORED_EVENTS_END_KEY: &str = "\u{10ffff}";
+
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum EngineEvent {
     BranchEvent { event: BranchEvent },
@@ -36,7 +39,9 @@ impl TrackingEngine {
 
     pub fn run_until_stopped(&mut self) -> TrackingEngineResult<()> {
         while let Ok(event) = self.receiver.recv() {
-            if self.handle_event(event)? {
+            let should_stop = self.handle_event(event)?;
+            self.emit_stored_events()?;
+            if should_stop {
                 break;
             }
         }
@@ -46,7 +51,9 @@ impl TrackingEngine {
 
     pub fn drain_pending(&mut self) -> TrackingEngineResult<()> {
         while let Ok(event) = self.receiver.try_recv() {
-            if self.handle_event(event)? {
+            let should_stop = self.handle_event(event)?;
+            self.emit_stored_events()?;
+            if should_stop {
                 break;
             }
         }
@@ -69,6 +76,18 @@ impl TrackingEngine {
             }
             EngineEvent::Stop => Ok(true),
         }
+    }
+
+    fn emit_stored_events(&self) -> TrackingEngineResult<()> {
+        let events = self
+            .database
+            .get_range(ALL_STORED_EVENTS_START_KEY, ALL_STORED_EVENTS_END_KEY)?;
+
+        for event in events {
+            println!("{}\t{}", event.key(), event.value());
+        }
+
+        Ok(())
     }
 }
 

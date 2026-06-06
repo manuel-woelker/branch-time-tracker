@@ -11,6 +11,7 @@ mod pal_demo;
 mod pal_mock;
 mod pal_real;
 pub mod tracking_engine;
+pub mod component;
 
 use cli::Cli;
 use pal::PalHandle;

@@ -12,7 +12,7 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Direction, Layout};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table};
@@ -207,7 +207,7 @@ fn render(frame: &mut Frame<'_>, state: &UiState) {
 
     frame.render_widget(days_panel(state), body[0]);
     match state.view_mode {
-        UiViewMode::Summary => frame.render_widget(branches_panel(state), body[1]),
+        UiViewMode::Summary => render_branches_panel(frame, body[1], state),
         UiViewMode::DebugEvents => frame.render_widget(debug_events_panel(state), body[1]),
     }
 }
@@ -246,7 +246,11 @@ fn days_panel(state: &UiState) -> Paragraph<'static> {
     Paragraph::new(lines).block(panel_block("Days"))
 }
 
-fn branches_panel(state: &UiState) -> Table<'static> {
+fn render_branches_panel(frame: &mut Frame<'_>, area: Rect, state: &UiState) {
+    frame.render_widget(branches_panel(area, state), area);
+}
+
+fn branches_panel(area: Rect, state: &UiState) -> Table<'static> {
     let Some(selected_date) = state.selected_date else {
         return Table::new(
             [Row::new([Cell::from(
@@ -269,9 +273,13 @@ fn branches_panel(state: &UiState) -> Table<'static> {
         .block(panel_block("No intervals"));
     };
 
+    let visible_rows_below_header = area.height.saturating_sub(3) as usize;
+    let stats_row_count = 2;
+    let branch_row_capacity = visible_rows_below_header.saturating_sub(stats_row_count);
     let mut rows = summary
         .branches()
         .iter()
+        .take(branch_row_capacity)
         .map(|branch| {
             Row::new([
                 Cell::from(branch.repository_name().to_owned()),
@@ -281,7 +289,8 @@ fn branches_panel(state: &UiState) -> Table<'static> {
         })
         .collect::<Vec<_>>();
 
-    rows.push(Row::new(["", "", ""]));
+    let spacer_count = visible_rows_below_header.saturating_sub(rows.len() + stats_row_count);
+    rows.extend(std::iter::repeat_with(|| Row::new(["", "", ""])).take(spacer_count));
     rows.push(Row::new([
         Cell::from("Started"),
         Cell::from(""),
@@ -489,6 +498,28 @@ mod tests {
     }
 
     #[test]
+    fn renders_started_and_total_at_bottom_of_summary_panel() {
+        let event = BranchEvent::start_watching(datetime(9, 0), "repo", "main")
+            .expect("event should be valid");
+        let summaries = summarize_events(&[event], datetime(11, 15));
+        let state = UiState::new(
+            datetime(11, 15),
+            summaries,
+            Some(datetime(11, 15).date_naive()),
+        );
+        let mut terminal =
+            Terminal::new(TestBackend::new(80, 12)).expect("test terminal should create");
+
+        terminal
+            .draw(|frame| render(frame, &state))
+            .expect("render should succeed");
+
+        let buffer = terminal.backend().buffer();
+        assert!(buffer_line(buffer, 8).contains("Started"));
+        assert!(buffer_line(buffer, 9).contains("Total"));
+    }
+
+    #[test]
     fn renders_debug_event_rows() {
         let state = UiState::new(datetime(11, 15), Vec::new(), None)
             .with_event_rows(vec![crate::database::KeyValuePair::new(
@@ -546,6 +577,12 @@ mod tests {
             .content()
             .iter()
             .map(|cell| cell.symbol())
+            .collect::<String>()
+    }
+
+    fn buffer_line(buffer: &ratatui::buffer::Buffer, y: u16) -> String {
+        (0..buffer.area().width)
+            .map(|x| buffer[(x, y)].symbol())
             .collect::<String>()
     }
 

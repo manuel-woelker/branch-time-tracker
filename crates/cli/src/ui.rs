@@ -15,7 +15,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table};
+use ratatui::widgets::{Block, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Table};
 use ratatui::{Frame, Terminal};
 
 use crate::branch_event_row::parse_branch_event_row;
@@ -188,6 +188,8 @@ fn move_selected_date(
 }
 
 fn render(frame: &mut Frame<'_>, state: &UiState) {
+    frame.render_widget(Clear, frame.area());
+
     let vertical = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -208,7 +210,7 @@ fn render(frame: &mut Frame<'_>, state: &UiState) {
     frame.render_widget(days_panel(state), body[0]);
     match state.view_mode {
         UiViewMode::Summary => render_branches_panel(frame, body[1], state),
-        UiViewMode::Events => frame.render_widget(events_panel(state), body[1]),
+        UiViewMode::Events => frame.render_widget(events_list(state), body[1]),
     }
 }
 
@@ -317,35 +319,30 @@ fn branches_panel(area: Rect, state: &UiState) -> Table<'static> {
     .block(panel_block(selected_date.to_string()))
 }
 
-fn events_panel(state: &UiState) -> Table<'static> {
+fn events_list(state: &UiState) -> List<'static> {
     if state.event_rows.is_empty() {
-        return Table::new(
-            [Row::new([Cell::from(
-                "No rows stored in the event database.",
-            )])],
-            [Constraint::Percentage(100)],
-        )
-        .block(panel_block("Events"));
+        return List::new([ListItem::new("No rows stored in the event database.")])
+            .block(panel_block("Events"));
     }
 
-    let rows = state
+    let items = state
         .event_rows
         .iter()
         .rev()
         .map(|row| {
-            Row::new([
-                Cell::from(row.key().to_owned()),
-                Cell::from(row.value().to_owned()),
-            ])
+            ListItem::new(format!(
+                "{}  {}",
+                row.key(),
+                display_event_value(row.value())
+            ))
         })
         .collect::<Vec<_>>();
 
-    Table::new(
-        rows,
-        [Constraint::Percentage(58), Constraint::Percentage(42)],
-    )
-    .header(Row::new(["Key", "Value"]).style(Style::default().add_modifier(Modifier::BOLD)))
-    .block(panel_block("Events"))
+    List::new(items).block(panel_block("Events"))
+}
+
+fn display_event_value(value: &str) -> String {
+    value.replace('\t', "  ")
 }
 
 fn format_optional_local_time(datetime: Option<DateTime<Utc>>) -> String {
@@ -539,6 +536,41 @@ mod tests {
         assert!(output.contains("2026-06-06T09:00:00+00:00:repo"));
         assert!(output.contains("start_watching"));
         assert!(output.contains("main"));
+        assert!(!output.contains('\t'));
+    }
+
+    #[test]
+    fn clears_event_list_when_switching_back_to_summary() {
+        let event = BranchEvent::start_watching(datetime(9, 0), "repo", "main")
+            .expect("event should be valid");
+        let summaries = summarize_events(&[event], datetime(11, 15));
+        let summary_state = UiState::new(
+            datetime(11, 15),
+            summaries,
+            Some(datetime(11, 15).date_naive()),
+        );
+        let events_state = UiState::new(datetime(11, 15), Vec::new(), None)
+            .with_event_rows(vec![crate::database::KeyValuePair::new(
+                "2026-06-06T09:00:00+00:00:repo",
+                "start_watching\tmain",
+            )])
+            .with_view_mode(UiViewMode::Events);
+        let mut terminal =
+            Terminal::new(TestBackend::new(100, 8)).expect("test terminal should create");
+
+        terminal
+            .draw(|frame| render(frame, &events_state))
+            .expect("event render should succeed");
+        assert!(buffer_to_string(terminal.backend().buffer()).contains("start_watching"));
+
+        terminal
+            .draw(|frame| render(frame, &summary_state))
+            .expect("summary render should succeed");
+
+        let output = buffer_to_string(terminal.backend().buffer());
+        assert!(!output.contains("start_watching"));
+        assert!(output.contains("Repository"));
+        assert!(output.contains("Total"));
     }
 
     #[test]
@@ -546,6 +578,14 @@ mod tests {
         assert_eq!(format_duration(chrono::Duration::minutes(48)), "48m");
         assert_eq!(format_duration(chrono::Duration::minutes(60)), "1h");
         assert_eq!(format_duration(chrono::Duration::minutes(135)), "2h 15m");
+    }
+
+    #[test]
+    fn replaces_tabs_in_event_values_for_display() {
+        assert_eq!(
+            super::display_event_value("switch_branch\tmain\tfeature"),
+            "switch_branch  main  feature"
+        );
     }
 
     #[test]

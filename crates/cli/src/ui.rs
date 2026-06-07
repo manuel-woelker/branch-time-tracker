@@ -13,13 +13,14 @@ use crossterm::terminal::{
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Table};
 use ratatui::{Frame, Terminal};
 
 use crate::branch_event_row::parse_branch_event_row;
 use crate::database::KeyValuePair;
+use crate::event::{BranchEvent, EventKind};
 use crate::summary::{DailyBranchSummary, summarize_events};
 use crate::tracking_engine::{TrackingEngine, TrackingEngineError};
 
@@ -31,6 +32,7 @@ pub struct UiState {
     summaries: Vec<DailyBranchSummary>,
     selected_date: Option<NaiveDate>,
     event_rows: Vec<KeyValuePair>,
+    current_branches: Vec<CurrentBranchState>,
     view_mode: UiViewMode,
 }
 
@@ -45,6 +47,7 @@ impl UiState {
             summaries,
             selected_date,
             event_rows: Vec::new(),
+            current_branches: Vec::new(),
             view_mode: UiViewMode::Summary,
         }
     }
@@ -54,9 +57,29 @@ impl UiState {
         self
     }
 
+    fn with_current_branches(mut self, current_branches: Vec<CurrentBranchState>) -> Self {
+        self.current_branches = current_branches;
+        self
+    }
+
     fn with_view_mode(mut self, view_mode: UiViewMode) -> Self {
         self.view_mode = view_mode;
         self
+    }
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+struct CurrentBranchState {
+    repository_name: String,
+    branch_name: String,
+}
+
+impl CurrentBranchState {
+    fn new(repository_name: impl Into<String>, branch_name: impl Into<String>) -> Self {
+        Self {
+            repository_name: repository_name.into(),
+            branch_name: branch_name.into(),
+        }
     }
 }
 
@@ -97,6 +120,7 @@ pub fn run_tracking_ui_with_shutdown(
         };
         let state = UiState::new(current_datetime, summaries, selected_date)
             .with_event_rows(event_rows)
+            .with_current_branches(current_branches(&events))
             .with_view_mode(view_mode);
         terminal.draw(|frame| render(frame, &state))?;
 
@@ -288,6 +312,11 @@ fn branches_panel(area: Rect, state: &UiState) -> Table<'static> {
                 Cell::from(branch.branch_name().to_owned()),
                 Cell::from(format_duration(branch.duration())),
             ])
+            .style(branch_row_style(
+                state,
+                branch.repository_name(),
+                branch.branch_name(),
+            ))
         })
         .collect::<Vec<_>>();
 
@@ -317,6 +346,63 @@ fn branches_panel(area: Rect, state: &UiState) -> Table<'static> {
             .style(Style::default().add_modifier(Modifier::BOLD)),
     )
     .block(panel_block(selected_date.to_string()))
+}
+
+fn branch_row_style(state: &UiState, repository_name: &str, branch_name: &str) -> Style {
+    if is_current_branch(state, repository_name, branch_name) {
+        Style::default().fg(Color::Green)
+    } else {
+        Style::default()
+    }
+}
+
+fn is_current_branch(state: &UiState, repository_name: &str, branch_name: &str) -> bool {
+    state.current_branches.iter().any(|current_branch| {
+        current_branch.repository_name == repository_name
+            && current_branch.branch_name == branch_name
+    })
+}
+
+fn current_branches(events: &[BranchEvent]) -> Vec<CurrentBranchState> {
+    let mut events = events.to_vec();
+    events.sort_by_key(BranchEvent::datetime);
+    let mut current_branches = Vec::<CurrentBranchState>::new();
+
+    for event in events {
+        match event.kind() {
+            EventKind::StartWatching { branch_name } => {
+                set_current_branch(&mut current_branches, event.repository_name(), branch_name)
+            }
+            EventKind::SwitchBranch { current_branch, .. } => set_current_branch(
+                &mut current_branches,
+                event.repository_name(),
+                current_branch,
+            ),
+            EventKind::EndWatching => {
+                current_branches.retain(|current_branch| {
+                    current_branch.repository_name != event.repository_name()
+                });
+            }
+        }
+    }
+
+    current_branches
+}
+
+fn set_current_branch(
+    current_branches: &mut Vec<CurrentBranchState>,
+    repository_name: &str,
+    branch_name: &str,
+) {
+    if let Some(current_branch) = current_branches
+        .iter_mut()
+        .find(|current_branch| current_branch.repository_name == repository_name)
+    {
+        current_branch.branch_name = branch_name.to_owned();
+        return;
+    }
+
+    current_branches.push(CurrentBranchState::new(repository_name, branch_name));
 }
 
 fn events_list(state: &UiState) -> List<'static> {
@@ -448,6 +534,7 @@ mod tests {
     use chrono::{TimeZone, Utc};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::style::Color;
 
     use crate::event::BranchEvent;
     use crate::summary::summarize_events;
@@ -492,6 +579,67 @@ mod tests {
         assert!(output.contains("2h 15m"));
         assert!(output.contains("Started"));
         assert!(output.contains(&super::format_local_time(datetime(9, 0))));
+    }
+
+    #[test]
+    fn renders_current_branch_green() {
+        let event = BranchEvent::start_watching(datetime(9, 0), "repo", "main")
+            .expect("event should be valid");
+        let summaries = summarize_events(&[event], datetime(11, 15));
+        let state = UiState::new(
+            datetime(11, 15),
+            summaries,
+            Some(datetime(11, 15).date_naive()),
+        )
+        .with_current_branches(vec![super::CurrentBranchState::new("repo", "main")]);
+        let mut terminal =
+            Terminal::new(TestBackend::new(80, 10)).expect("test terminal should create");
+
+        terminal
+            .draw(|frame| render(frame, &state))
+            .expect("render should succeed");
+
+        let buffer = terminal.backend().buffer();
+        let row = (0..buffer.area().height)
+            .find(|y| {
+                let line = buffer_line(buffer, *y);
+                line.contains("repo") && line.contains("main")
+            })
+            .expect("current branch row should render");
+
+        assert!(buffer_line_has_color(buffer, row, Color::Green));
+    }
+
+    #[test]
+    fn tracks_current_branches_from_events() {
+        let events = [
+            BranchEvent::start_watching(datetime(9, 0), "repo", "main")
+                .expect("event should be valid"),
+            BranchEvent::switch_branch(datetime(10, 0), "repo", "main", "feature")
+                .expect("event should be valid"),
+            BranchEvent::start_watching(datetime(9, 30), "other", "docs")
+                .expect("event should be valid"),
+        ];
+
+        assert_eq!(
+            super::current_branches(&events),
+            vec![
+                super::CurrentBranchState::new("repo", "feature"),
+                super::CurrentBranchState::new("other", "docs"),
+            ]
+        );
+    }
+
+    #[test]
+    fn clears_current_branch_after_end_watching() {
+        let events = [
+            BranchEvent::start_watching(datetime(9, 0), "repo", "main")
+                .expect("event should be valid"),
+            BranchEvent::end_watching(datetime(10, 0), "repo", "main")
+                .expect("event should be valid"),
+        ];
+
+        assert_eq!(super::current_branches(&events), Vec::new());
     }
 
     #[test]
@@ -634,6 +782,10 @@ mod tests {
         (0..buffer.area().width)
             .map(|x| buffer[(x, y)].symbol())
             .collect::<String>()
+    }
+
+    fn buffer_line_has_color(buffer: &ratatui::buffer::Buffer, y: u16, color: Color) -> bool {
+        (0..buffer.area().width).any(|x| buffer[(x, y)].fg == color)
     }
 
     fn datetime(hour: u32, minute: u32) -> chrono::DateTime<Utc> {

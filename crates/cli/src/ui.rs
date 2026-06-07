@@ -16,6 +16,8 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table};
 use ratatui::{Frame, Terminal};
 
+use crate::branch_event_row::parse_branch_event_row;
+use crate::database::KeyValuePair;
 use crate::summary::{DailyBranchSummary, summarize_events};
 use crate::tracking_engine::{TrackingEngine, TrackingEngineError};
 
@@ -26,6 +28,8 @@ pub struct UiState {
     now: DateTime<Utc>,
     summaries: Vec<DailyBranchSummary>,
     selected_date: Option<NaiveDate>,
+    event_rows: Vec<KeyValuePair>,
+    view_mode: UiViewMode,
 }
 
 impl UiState {
@@ -38,8 +42,26 @@ impl UiState {
             now,
             summaries,
             selected_date,
+            event_rows: Vec::new(),
+            view_mode: UiViewMode::Summary,
         }
     }
+
+    pub fn with_event_rows(mut self, event_rows: Vec<KeyValuePair>) -> Self {
+        self.event_rows = event_rows;
+        self
+    }
+
+    fn with_view_mode(mut self, view_mode: UiViewMode) -> Self {
+        self.view_mode = view_mode;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum UiViewMode {
+    Summary,
+    DebugEvents,
 }
 
 pub fn run_tracking_ui(
@@ -49,10 +71,16 @@ pub fn run_tracking_ui(
     let mut terminal = TerminalGuard::enter()?;
     let mut selected_date = None;
     let mut user_selected_date = false;
+    let mut view_mode = UiViewMode::Summary;
 
     loop {
         engine.drain_pending()?;
-        let events = engine.stored_branch_events()?;
+        let event_rows = engine.stored_event_rows()?;
+        let events = event_rows
+            .iter()
+            .map(parse_branch_event_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(TrackingEngineError::ParseBranchEventRow)?;
         let current_datetime = now();
         let summaries = summarize_events(&events, current_datetime);
         selected_date = if user_selected_date {
@@ -60,7 +88,9 @@ pub fn run_tracking_ui(
         } else {
             newest_date(&summaries)
         };
-        let state = UiState::new(current_datetime, summaries, selected_date);
+        let state = UiState::new(current_datetime, summaries, selected_date)
+            .with_event_rows(event_rows)
+            .with_view_mode(view_mode);
         terminal.draw(|frame| render(frame, &state))?;
 
         if poll(UI_TICK)? {
@@ -73,6 +103,12 @@ pub fn run_tracking_ui(
                 UiCommand::SelectOlderDay => {
                     selected_date = move_selected_date(selected_date, &state.summaries, -1);
                     user_selected_date = true;
+                }
+                UiCommand::ToggleDebugEvents => {
+                    view_mode = match view_mode {
+                        UiViewMode::Summary => UiViewMode::DebugEvents,
+                        UiViewMode::DebugEvents => UiViewMode::Summary,
+                    };
                 }
                 UiCommand::None => {}
             }
@@ -88,12 +124,14 @@ enum UiCommand {
     Quit,
     SelectNewerDay,
     SelectOlderDay,
+    ToggleDebugEvents,
 }
 
 fn ui_command(event: Event) -> UiCommand {
     match event {
         Event::Key(key_event) => match key_event.code {
             KeyCode::Char('q') | KeyCode::Esc => UiCommand::Quit,
+            KeyCode::Char('d') => UiCommand::ToggleDebugEvents,
             KeyCode::Up => UiCommand::SelectNewerDay,
             KeyCode::Down => UiCommand::SelectOlderDay,
             _ => UiCommand::None,
@@ -161,7 +199,10 @@ fn render(frame: &mut Frame<'_>, state: &UiState) {
         .split(vertical[1]);
 
     frame.render_widget(days_panel(state), body[0]);
-    frame.render_widget(branches_panel(state), body[1]);
+    match state.view_mode {
+        UiViewMode::Summary => frame.render_widget(branches_panel(state), body[1]),
+        UiViewMode::DebugEvents => frame.render_widget(debug_events_panel(state), body[1]),
+    }
 }
 
 fn header(now: DateTime<Utc>) -> Paragraph<'static> {
@@ -173,7 +214,7 @@ fn header(now: DateTime<Utc>) -> Paragraph<'static> {
 }
 
 fn footer() -> Paragraph<'static> {
-    Paragraph::new(" up/down days  q quit")
+    Paragraph::new(" up/down days  d debug events  q quit")
 }
 
 fn days_panel(state: &UiState) -> Paragraph<'static> {
@@ -258,6 +299,37 @@ fn branches_panel(state: &UiState) -> Table<'static> {
             .style(Style::default().add_modifier(Modifier::BOLD)),
     )
     .block(panel_block(selected_date.to_string()))
+}
+
+fn debug_events_panel(state: &UiState) -> Table<'static> {
+    if state.event_rows.is_empty() {
+        return Table::new(
+            [Row::new([Cell::from(
+                "No rows stored in the event database.",
+            )])],
+            [Constraint::Percentage(100)],
+        )
+        .block(panel_block("Debug events"));
+    }
+
+    let rows = state
+        .event_rows
+        .iter()
+        .rev()
+        .map(|row| {
+            Row::new([
+                Cell::from(row.key().to_owned()),
+                Cell::from(row.value().to_owned()),
+            ])
+        })
+        .collect::<Vec<_>>();
+
+    Table::new(
+        rows,
+        [Constraint::Percentage(58), Constraint::Percentage(42)],
+    )
+    .header(Row::new(["Key", "Value"]).style(Style::default().add_modifier(Modifier::BOLD)))
+    .block(panel_block("Debug events"))
 }
 
 fn format_optional_local_time(datetime: Option<DateTime<Utc>>) -> String {
@@ -367,7 +439,7 @@ mod tests {
     use crate::event::BranchEvent;
     use crate::summary::summarize_events;
 
-    use super::{UiState, format_duration, render};
+    use super::{UiState, UiViewMode, format_duration, render};
 
     #[test]
     fn renders_empty_state() {
@@ -407,6 +479,28 @@ mod tests {
         assert!(output.contains("2h 15m"));
         assert!(output.contains("Started"));
         assert!(output.contains(&super::format_local_time(datetime(9, 0))));
+    }
+
+    #[test]
+    fn renders_debug_event_rows() {
+        let state = UiState::new(datetime(11, 15), Vec::new(), None)
+            .with_event_rows(vec![crate::database::KeyValuePair::new(
+                "2026-06-06T09:00:00+00:00:repo",
+                "start_watching\tmain",
+            )])
+            .with_view_mode(UiViewMode::DebugEvents);
+        let mut terminal =
+            Terminal::new(TestBackend::new(100, 8)).expect("test terminal should create");
+
+        terminal
+            .draw(|frame| render(frame, &state))
+            .expect("render should succeed");
+
+        let output = buffer_to_string(terminal.backend().buffer());
+        assert!(output.contains("Debug events"));
+        assert!(output.contains("2026-06-06T09:00:00+00:00:repo"));
+        assert!(output.contains("start_watching"));
+        assert!(output.contains("main"));
     }
 
     #[test]

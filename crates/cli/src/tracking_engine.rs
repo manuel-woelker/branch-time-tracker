@@ -4,7 +4,9 @@ use std::fmt::{Display, Formatter};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
 use crate::branch_event_row::{BranchEventRow, ParseBranchEventRowError, parse_branch_event_row};
-use crate::database::{BorrowedKeyValuePair, Database, DatabaseError, DatabaseHandle};
+use crate::database::{
+    BorrowedKeyValuePair, Database, DatabaseError, DatabaseHandle, KeyValuePair,
+};
 use crate::event::BranchEvent;
 
 const ALL_STORED_EVENTS_START_KEY: &str = "";
@@ -90,12 +92,17 @@ impl TrackingEngine {
     }
 
     pub fn stored_branch_events(&self) -> TrackingEngineResult<Vec<BranchEvent>> {
-        self.database
-            .get_range(ALL_STORED_EVENTS_START_KEY, ALL_STORED_EVENTS_END_KEY)?
+        self.stored_event_rows()?
             .iter()
             .map(parse_branch_event_row)
             .collect::<Result<Vec<_>, _>>()
             .map_err(TrackingEngineError::ParseBranchEventRow)
+    }
+
+    pub fn stored_event_rows(&self) -> TrackingEngineResult<Vec<KeyValuePair>> {
+        Ok(self
+            .database
+            .get_range(ALL_STORED_EVENTS_START_KEY, ALL_STORED_EVENTS_END_KEY)?)
     }
 }
 

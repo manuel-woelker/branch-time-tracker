@@ -63,7 +63,7 @@ impl UiState {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum UiViewMode {
     Summary,
-    DebugEvents,
+    Events,
 }
 
 pub fn run_tracking_ui_with_shutdown(
@@ -111,10 +111,10 @@ pub fn run_tracking_ui_with_shutdown(
                     selected_date = move_selected_date(selected_date, &state.summaries, -1);
                     user_selected_date = true;
                 }
-                UiCommand::ToggleDebugEvents => {
+                UiCommand::ToggleEvents => {
                     view_mode = match view_mode {
-                        UiViewMode::Summary => UiViewMode::DebugEvents,
-                        UiViewMode::DebugEvents => UiViewMode::Summary,
+                        UiViewMode::Summary => UiViewMode::Events,
+                        UiViewMode::Events => UiViewMode::Summary,
                     };
                 }
                 UiCommand::None => {}
@@ -131,14 +131,14 @@ enum UiCommand {
     Quit,
     SelectNewerDay,
     SelectOlderDay,
-    ToggleDebugEvents,
+    ToggleEvents,
 }
 
 fn ui_command(event: Event) -> UiCommand {
     match event {
         Event::Key(key_event) => match key_event.code {
             KeyCode::Char('q') | KeyCode::Esc => UiCommand::Quit,
-            KeyCode::Char('d') => UiCommand::ToggleDebugEvents,
+            KeyCode::Char('e') => UiCommand::ToggleEvents,
             KeyCode::Up => UiCommand::SelectNewerDay,
             KeyCode::Down => UiCommand::SelectOlderDay,
             _ => UiCommand::None,
@@ -208,7 +208,7 @@ fn render(frame: &mut Frame<'_>, state: &UiState) {
     frame.render_widget(days_panel(state), body[0]);
     match state.view_mode {
         UiViewMode::Summary => render_branches_panel(frame, body[1], state),
-        UiViewMode::DebugEvents => frame.render_widget(debug_events_panel(state), body[1]),
+        UiViewMode::Events => frame.render_widget(events_panel(state), body[1]),
     }
 }
 
@@ -221,7 +221,7 @@ fn header(now: DateTime<Utc>) -> Paragraph<'static> {
 }
 
 fn footer() -> Paragraph<'static> {
-    Paragraph::new(" up/down days  d debug events  q quit")
+    Paragraph::new(" up/down days  e events  q quit")
 }
 
 fn days_panel(state: &UiState) -> Paragraph<'static> {
@@ -317,7 +317,7 @@ fn branches_panel(area: Rect, state: &UiState) -> Table<'static> {
     .block(panel_block(selected_date.to_string()))
 }
 
-fn debug_events_panel(state: &UiState) -> Table<'static> {
+fn events_panel(state: &UiState) -> Table<'static> {
     if state.event_rows.is_empty() {
         return Table::new(
             [Row::new([Cell::from(
@@ -325,7 +325,7 @@ fn debug_events_panel(state: &UiState) -> Table<'static> {
             )])],
             [Constraint::Percentage(100)],
         )
-        .block(panel_block("Debug events"));
+        .block(panel_block("Events"));
     }
 
     let rows = state
@@ -345,7 +345,7 @@ fn debug_events_panel(state: &UiState) -> Table<'static> {
         [Constraint::Percentage(58), Constraint::Percentage(42)],
     )
     .header(Row::new(["Key", "Value"]).style(Style::default().add_modifier(Modifier::BOLD)))
-    .block(panel_block("Debug events"))
+    .block(panel_block("Events"))
 }
 
 fn format_optional_local_time(datetime: Option<DateTime<Utc>>) -> String {
@@ -520,13 +520,13 @@ mod tests {
     }
 
     #[test]
-    fn renders_debug_event_rows() {
+    fn renders_event_rows() {
         let state = UiState::new(datetime(11, 15), Vec::new(), None)
             .with_event_rows(vec![crate::database::KeyValuePair::new(
                 "2026-06-06T09:00:00+00:00:repo",
                 "start_watching\tmain",
             )])
-            .with_view_mode(UiViewMode::DebugEvents);
+            .with_view_mode(UiViewMode::Events);
         let mut terminal =
             Terminal::new(TestBackend::new(100, 8)).expect("test terminal should create");
 
@@ -535,7 +535,7 @@ mod tests {
             .expect("render should succeed");
 
         let output = buffer_to_string(terminal.backend().buffer());
-        assert!(output.contains("Debug events"));
+        assert!(output.contains("Events"));
         assert!(output.contains("2026-06-06T09:00:00+00:00:repo"));
         assert!(output.contains("start_watching"));
         assert!(output.contains("main"));
@@ -546,6 +546,16 @@ mod tests {
         assert_eq!(format_duration(chrono::Duration::minutes(48)), "48m");
         assert_eq!(format_duration(chrono::Duration::minutes(60)), "1h");
         assert_eq!(format_duration(chrono::Duration::minutes(135)), "2h 15m");
+    }
+
+    #[test]
+    fn maps_e_to_event_view_toggle() {
+        let event = crossterm::event::Event::Key(crossterm::event::KeyEvent::new(
+            crossterm::event::KeyCode::Char('e'),
+            crossterm::event::KeyModifiers::empty(),
+        ));
+
+        assert_eq!(super::ui_command(event), super::UiCommand::ToggleEvents);
     }
 
     #[test]

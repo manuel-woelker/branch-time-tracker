@@ -12,7 +12,7 @@ use crate::pal::{
     FileChangeCallback, FileChangeEvent, FileWatcher, Pal, ProcessCommand, ProcessOutput,
 };
 
-const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const WATCH_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default)]
 pub struct PalReal;

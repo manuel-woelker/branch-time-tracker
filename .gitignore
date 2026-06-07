@@ -10,5 +10,6 @@ devenv.local.yaml
 /.cache
 /.codex
 /.cqs
+/.branch-time-tracker.redb
 dist
 lcov.info

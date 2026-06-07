@@ -2,6 +2,9 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::ops::Bound;
+use std::path::Path;
+
+const EVENT_TABLE: redb::TableDefinition<&str, &str> = redb::TableDefinition::new("events");
 
 pub trait Database: std::fmt::Debug {
     fn store(&mut self, pairs: &[BorrowedKeyValuePair<'_>]) -> DatabaseResult<()>;
@@ -59,6 +62,7 @@ impl KeyValuePair {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum DatabaseError {
     InvalidRange { start_key: String, end_key: String },
+    Storage(String),
 }
 
 impl Display for DatabaseError {
@@ -68,6 +72,9 @@ impl Display for DatabaseError {
                 formatter,
                 "invalid database range: start key '{start_key}' is greater than end key '{end_key}'"
             ),
+            DatabaseError::Storage(message) => {
+                write!(formatter, "database storage error: {message}")
+            }
         }
     }
 }
@@ -111,9 +118,92 @@ impl Database for InMemoryDatabase {
     }
 }
 
+#[derive(Debug)]
+pub struct RedbDatabase {
+    database: redb::Database,
+}
+
+impl RedbDatabase {
+    pub fn open(path: impl AsRef<Path>) -> DatabaseResult<Self> {
+        let database = redb::Database::create(path).map_err(redb_error)?;
+        let mut store = Self { database };
+        store.ensure_schema()?;
+        Ok(store)
+    }
+
+    fn ensure_schema(&mut self) -> DatabaseResult<()> {
+        let write_transaction = self.database.begin_write().map_err(redb_error)?;
+        {
+            let _table = write_transaction
+                .open_table(EVENT_TABLE)
+                .map_err(redb_error)?;
+        }
+        write_transaction.commit().map_err(redb_error)?;
+        Ok(())
+    }
+}
+
+impl Database for RedbDatabase {
+    fn store(&mut self, pairs: &[BorrowedKeyValuePair<'_>]) -> DatabaseResult<()> {
+        let write_transaction = self.database.begin_write().map_err(redb_error)?;
+        {
+            let mut table = write_transaction
+                .open_table(EVENT_TABLE)
+                .map_err(redb_error)?;
+            for pair in pairs {
+                table.insert(pair.key(), pair.value()).map_err(redb_error)?;
+            }
+        }
+        write_transaction.commit().map_err(redb_error)?;
+        Ok(())
+    }
+
+    fn get_range(&self, start_key: &str, end_key: &str) -> DatabaseResult<Vec<KeyValuePair>> {
+        if start_key > end_key {
+            return Err(DatabaseError::InvalidRange {
+                start_key: start_key.to_owned(),
+                end_key: end_key.to_owned(),
+            });
+        }
+
+        let read_transaction = self.database.begin_read().map_err(redb_error)?;
+        let table = read_transaction
+            .open_table(EVENT_TABLE)
+            .map_err(redb_error)?;
+        let rows = table
+            .range(start_key..end_key)
+            .map_err(redb_error)?
+            .map(|row| {
+                let (key, value) = row.map_err(redb_error)?;
+                Ok(KeyValuePair::new(key.value(), value.value()))
+            })
+            .collect::<DatabaseResult<Vec<_>>>()?;
+
+        Ok(rows)
+    }
+}
+
+fn redb_error(error: impl Error) -> DatabaseError {
+    DatabaseError::Storage(error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BorrowedKeyValuePair, Database, DatabaseError, InMemoryDatabase, KeyValuePair};
+    use super::{
+        BorrowedKeyValuePair, Database, DatabaseError, InMemoryDatabase, KeyValuePair, RedbDatabase,
+    };
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_TEST_DATABASE_ID: AtomicUsize = AtomicUsize::new(0);
+
+    fn temporary_database_path() -> PathBuf {
+        let id = NEXT_TEST_DATABASE_ID.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "branch-time-tracker-redb-test-{}-{id}.redb",
+            std::process::id()
+        ))
+    }
 
     #[test]
     fn stores_slices_of_string_key_value_pairs() {
@@ -202,5 +292,33 @@ mod tests {
                 end_key: "a".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn redb_database_persists_pairs() {
+        let path = temporary_database_path();
+        {
+            let mut database = RedbDatabase::open(&path).expect("database should open");
+            database
+                .store(&[
+                    BorrowedKeyValuePair::new("2026-06-06T09:00:00Z:repo", "start"),
+                    BorrowedKeyValuePair::new("2026-06-06T10:00:00Z:repo", "switch"),
+                    BorrowedKeyValuePair::new("2026-06-07T09:00:00Z:repo", "after"),
+                ])
+                .expect("pairs should store");
+        }
+
+        let database = RedbDatabase::open(&path).expect("database should reopen");
+        assert_eq!(
+            database
+                .get_range("2026-06-06", "2026-06-07")
+                .expect("range should load"),
+            vec![
+                KeyValuePair::new("2026-06-06T09:00:00Z:repo", "start"),
+                KeyValuePair::new("2026-06-06T10:00:00Z:repo", "switch"),
+            ]
+        );
+
+        let _ = std::fs::remove_file(path);
     }
 }

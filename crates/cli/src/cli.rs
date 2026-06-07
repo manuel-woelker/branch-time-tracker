@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::thread;
 
 use crate::config::Config;
-use crate::database::InMemoryDatabase;
+use crate::database::{DatabaseHandle, DatabaseResult, RedbDatabase};
 use crate::event::BranchEvent;
 use crate::git::{CurrentBranch, current_branch};
 use crate::pal::{FileChangeEvent, PalHandle};
@@ -14,15 +14,29 @@ use crate::tracking_engine::{EngineEvent, TrackingEngine};
 use crate::ui::run_tracking_ui;
 
 const DEFAULT_CONFIG_PATH: &str = "branch-time-tracker.toml";
+const DEFAULT_DATABASE_PATH: &str = ".branch-time-tracker.redb";
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Cli {
     pal: PalHandle,
+    database_factory: Arc<dyn Fn() -> DatabaseResult<DatabaseHandle> + Send + Sync>,
 }
 
 impl Cli {
     pub fn new(pal: PalHandle) -> Self {
-        Self { pal }
+        Self::with_database_factory(pal, || {
+            Ok(Box::new(RedbDatabase::open(DEFAULT_DATABASE_PATH)?))
+        })
+    }
+
+    pub fn with_database_factory(
+        pal: PalHandle,
+        database_factory: impl Fn() -> DatabaseResult<DatabaseHandle> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            pal,
+            database_factory: Arc::new(database_factory),
+        }
     }
 
     pub fn run(&self) -> ExitCode {
@@ -63,7 +77,15 @@ impl Cli {
             return ExitCode::FAILURE;
         }
 
-        let mut engine = TrackingEngine::new(Box::new(InMemoryDatabase::new()));
+        let database = match (self.database_factory)() {
+            Ok(database) => database,
+            Err(error) => {
+                self.write_stderr_line(&format!("error: failed to open database: {error}"));
+                return ExitCode::FAILURE;
+            }
+        };
+
+        let mut engine = TrackingEngine::new(database);
         let engine_sender = engine.sender();
         let mut watchers = Vec::new();
 

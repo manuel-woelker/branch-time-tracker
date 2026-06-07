@@ -17,6 +17,7 @@ pub mod tracking_engine;
 mod ui;
 
 use cli::Cli;
+use database::InMemoryDatabase;
 use pal::PalHandle;
 use pal_demo::PalDemo;
 use pal_real::PalReal;
@@ -26,11 +27,11 @@ fn main() -> ExitCode {
     let use_demo = args.iter().any(|argument| argument == "--demo");
     args.retain(|argument| argument != "--demo");
 
-    let pal = if use_demo {
-        PalHandle::new(PalDemo::new(args))
+    if use_demo {
+        let pal = PalHandle::new(PalDemo::new(args));
+        Cli::with_database_factory(pal, || Ok(Box::new(InMemoryDatabase::new()))).run()
     } else {
-        PalHandle::new(PalReal::new())
-    };
-
-    Cli::new(pal).run()
+        let pal = PalHandle::new(PalReal::new());
+        Cli::new(pal).run()
+    }
 }

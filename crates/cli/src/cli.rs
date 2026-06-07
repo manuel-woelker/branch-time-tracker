@@ -3,15 +3,18 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::thread;
+
+use chrono::{DateTime, Utc};
 
 use crate::config::Config;
 use crate::database::{DatabaseHandle, DatabaseResult, RedbDatabase};
 use crate::event::BranchEvent;
 use crate::git::{CurrentBranch, current_branch};
-use crate::pal::{FileChangeEvent, PalHandle};
-use crate::tracking_engine::{EngineEvent, TrackingEngine};
-use crate::ui::run_tracking_ui;
+use crate::pal::{FileChangeEvent, FileWatcher, PalHandle};
+use crate::tracking_engine::{EngineEvent, TrackingEngine, TrackingEngineResult};
+use crate::ui::run_tracking_ui_with_shutdown;
 
 const DEFAULT_CONFIG_PATH: &str = "branch-time-tracker.toml";
 const DEFAULT_DATABASE_PATH: &str = ".branch-time-tracker.redb";
@@ -20,6 +23,7 @@ const DEFAULT_DATABASE_PATH: &str = ".branch-time-tracker.redb";
 pub struct Cli {
     pal: PalHandle,
     database_factory: Arc<dyn Fn() -> DatabaseResult<DatabaseHandle> + Send + Sync>,
+    shutdown_requested: Arc<AtomicBool>,
 }
 
 impl Cli {
@@ -36,7 +40,13 @@ impl Cli {
         Self {
             pal,
             database_factory: Arc::new(database_factory),
+            shutdown_requested: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn with_shutdown_requested(mut self, shutdown_requested: Arc<AtomicBool>) -> Self {
+        self.shutdown_requested = shutdown_requested;
+        self
     }
 
     pub fn run(&self) -> ExitCode {
@@ -87,7 +97,7 @@ impl Cli {
 
         let mut engine = TrackingEngine::new(database);
         let engine_sender = engine.sender();
-        let mut watchers = Vec::new();
+        let mut active_projects = Vec::new();
 
         for project in config.projects() {
             let branch_name = match self.current_branch_name(project.path()) {
@@ -119,7 +129,7 @@ impl Cli {
             }
 
             let head_path = project.path().join(".git").join("HEAD");
-            let watcher = match self.watch_project_head(
+            let active_project = match self.watch_project_head(
                 project.name().to_owned(),
                 project.path().to_path_buf(),
                 head_path,
@@ -132,15 +142,26 @@ impl Cli {
                     return ExitCode::FAILURE;
                 }
             };
-            watchers.push(watcher);
+            active_projects.push(active_project);
         }
 
-        if let Err(error) = run_tracking_ui(&mut engine, || self.pal.current_datetime()) {
+        if let Err(error) = run_tracking_ui_with_shutdown(
+            &mut engine,
+            || self.pal.current_datetime(),
+            Arc::clone(&self.shutdown_requested),
+        ) {
             self.write_stderr_line(&format!("error: {error}"));
             return ExitCode::FAILURE;
         }
 
-        drop(watchers);
+        if let Err(error) =
+            write_shutdown_events(&mut engine, &active_projects, self.pal.current_datetime())
+        {
+            self.write_stderr_line(&format!("error: {error}"));
+            return ExitCode::FAILURE;
+        }
+
+        drop(active_projects);
         ExitCode::SUCCESS
     }
 
@@ -151,12 +172,13 @@ impl Cli {
         head_path: PathBuf,
         initial_branch_name: String,
         engine_sender: crossbeam_channel::Sender<EngineEvent>,
-    ) -> std::io::Result<Box<dyn crate::pal::FileWatcher>> {
+    ) -> std::io::Result<ActiveWatchedProject> {
         let pal = PalHandle::from(&self.pal);
         let current_branch_name = Arc::new(Mutex::new(initial_branch_name));
         let callback_current_branch_name = Arc::clone(&current_branch_name);
+        let callback_project_name = project_name.clone();
 
-        self.pal.watch_files(
+        let watcher = self.pal.watch_files(
             &[head_path],
             Arc::new(move |_event: FileChangeEvent| {
                 let next_branch_name = match current_branch(&*pal, &project_path) {
@@ -188,7 +210,7 @@ impl Cli {
 
                 let event = match BranchEvent::switch_branch(
                     pal.current_datetime(),
-                    &project_name,
+                    &callback_project_name,
                     previous_branch_name,
                     next_branch_name,
                 ) {
@@ -201,7 +223,13 @@ impl Cli {
 
                 let _ = engine_sender.send(EngineEvent::BranchEvent { event });
             }),
-        )
+        )?;
+
+        Ok(ActiveWatchedProject::with_watcher(
+            project_name,
+            current_branch_name,
+            watcher,
+        ))
     }
 
     fn current_branch_name(&self, repository_path: &Path) -> Result<String, String> {
@@ -290,12 +318,77 @@ impl Cli {
     }
 }
 
+struct ActiveWatchedProject {
+    repository_name: String,
+    current_branch_name: Arc<Mutex<String>>,
+    _watcher: Option<Box<dyn FileWatcher>>,
+}
+
+impl ActiveWatchedProject {
+    #[cfg(test)]
+    fn new(repository_name: impl Into<String>, current_branch_name: Arc<Mutex<String>>) -> Self {
+        Self {
+            repository_name: repository_name.into(),
+            current_branch_name,
+            _watcher: None,
+        }
+    }
+
+    fn with_watcher(
+        repository_name: impl Into<String>,
+        current_branch_name: Arc<Mutex<String>>,
+        watcher: Box<dyn FileWatcher>,
+    ) -> Self {
+        Self {
+            repository_name: repository_name.into(),
+            current_branch_name,
+            _watcher: Some(watcher),
+        }
+    }
+}
+
+fn write_end_watching_events(
+    engine: &mut TrackingEngine,
+    active_projects: &[ActiveWatchedProject],
+    datetime: DateTime<Utc>,
+) -> TrackingEngineResult<()> {
+    for active_project in active_projects {
+        let current_branch_name = active_project
+            .current_branch_name
+            .lock()
+            .expect("current branch lock should not be poisoned")
+            .clone();
+        let event = BranchEvent::end_watching(
+            datetime,
+            &active_project.repository_name,
+            current_branch_name,
+        )?;
+
+        engine.store_branch_event(event)?;
+    }
+
+    Ok(())
+}
+
+fn write_shutdown_events(
+    engine: &mut TrackingEngine,
+    active_projects: &[ActiveWatchedProject],
+    datetime: DateTime<Utc>,
+) -> TrackingEngineResult<()> {
+    engine.drain_pending()?;
+    write_end_watching_events(engine, active_projects, datetime)
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::cli::Cli;
+    use crate::cli::{ActiveWatchedProject, Cli, write_end_watching_events, write_shutdown_events};
+    use crate::database::InMemoryDatabase;
     use crate::pal::PalHandle;
     use crate::pal_mock::PalMock;
+    use crate::tracking_engine::TrackingEngine;
+    use chrono::{TimeZone, Utc};
     use std::process::ExitCode;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn reads_program_args_from_pal() {
@@ -351,8 +444,6 @@ mod tests {
 
     #[test]
     fn prints_current_datetime_from_pal() {
-        use chrono::{TimeZone, Utc};
-
         let pal = PalMock::new();
         let current_datetime = Utc
             .with_ymd_and_hms(2026, 6, 6, 14, 30, 0)
@@ -372,5 +463,105 @@ mod tests {
                 current_datetime.date_naive()
             )
         );
+    }
+
+    #[test]
+    fn writes_end_watching_events_for_active_projects() {
+        let mut engine = TrackingEngine::new(Box::new(InMemoryDatabase::new()));
+        let active_projects = vec![ActiveWatchedProject::new(
+            "repo",
+            Arc::new(Mutex::new("main".to_owned())),
+        )];
+
+        write_end_watching_events(&mut engine, &active_projects, test_datetime(12))
+            .expect("end events should store");
+
+        assert_eq!(
+            engine
+                .database()
+                .get_range("2026-06-06", "2026-06-07")
+                .expect("stored rows should load"),
+            vec![crate::database::KeyValuePair::new(
+                "2026-06-06T12:00:00+00:00:repo",
+                "end_watching\tmain"
+            )]
+        );
+    }
+
+    #[test]
+    fn writes_end_watching_events_with_latest_branch_name() {
+        let mut engine = TrackingEngine::new(Box::new(InMemoryDatabase::new()));
+        let current_branch_name = Arc::new(Mutex::new("main".to_owned()));
+        let active_projects = vec![ActiveWatchedProject::new(
+            "repo",
+            Arc::clone(&current_branch_name),
+        )];
+
+        *current_branch_name
+            .lock()
+            .expect("branch lock should not be poisoned") = "feature".to_owned();
+
+        write_end_watching_events(&mut engine, &active_projects, test_datetime(12))
+            .expect("end events should store");
+
+        assert_eq!(
+            engine
+                .database()
+                .get_range("2026-06-06", "2026-06-07")
+                .expect("stored rows should load"),
+            vec![crate::database::KeyValuePair::new(
+                "2026-06-06T12:00:00+00:00:repo",
+                "end_watching\tfeature"
+            )]
+        );
+    }
+
+    #[test]
+    fn writes_shutdown_events_after_pending_branch_events() {
+        let mut engine = TrackingEngine::new(Box::new(InMemoryDatabase::new()));
+        let sender = engine.sender();
+        let current_branch_name = Arc::new(Mutex::new("feature".to_owned()));
+        let active_projects = vec![ActiveWatchedProject::new(
+            "repo",
+            Arc::clone(&current_branch_name),
+        )];
+
+        sender
+            .send(crate::tracking_engine::EngineEvent::BranchEvent {
+                event: crate::event::BranchEvent::switch_branch(
+                    test_datetime(11),
+                    "repo",
+                    "main",
+                    "feature",
+                )
+                .expect("switch event should be valid"),
+            })
+            .expect("engine event should send");
+
+        write_shutdown_events(&mut engine, &active_projects, test_datetime(12))
+            .expect("shutdown events should store");
+
+        assert_eq!(
+            engine
+                .database()
+                .get_range("2026-06-06", "2026-06-07")
+                .expect("stored rows should load"),
+            vec![
+                crate::database::KeyValuePair::new(
+                    "2026-06-06T11:00:00+00:00:repo",
+                    "switch_branch\tmain\tfeature"
+                ),
+                crate::database::KeyValuePair::new(
+                    "2026-06-06T12:00:00+00:00:repo",
+                    "end_watching\tfeature"
+                ),
+            ]
+        );
+    }
+
+    fn test_datetime(hour: u32) -> chrono::DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 6, 6, hour, 0, 0)
+            .single()
+            .expect("test datetime should be valid")
     }
 }

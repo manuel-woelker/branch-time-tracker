@@ -1,6 +1,8 @@
 use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::io::{Stdout, stdout};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
@@ -64,9 +66,10 @@ enum UiViewMode {
     DebugEvents,
 }
 
-pub fn run_tracking_ui(
+pub fn run_tracking_ui_with_shutdown(
     engine: &mut TrackingEngine,
     mut now: impl FnMut() -> DateTime<Utc>,
+    shutdown_requested: Arc<AtomicBool>,
 ) -> RunTrackingUiResult<()> {
     let mut terminal = TerminalGuard::enter()?;
     let mut selected_date = None;
@@ -74,6 +77,10 @@ pub fn run_tracking_ui(
     let mut view_mode = UiViewMode::Summary;
 
     loop {
+        if shutdown_requested.load(Ordering::Relaxed) {
+            break;
+        }
+
         engine.drain_pending()?;
         let event_rows = engine.stored_event_rows()?;
         let events = event_rows

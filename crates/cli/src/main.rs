@@ -1,4 +1,6 @@
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 mod branch_event_row;
 mod cli;
@@ -26,12 +28,28 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
     let use_demo = args.iter().any(|argument| argument == "--demo");
     args.retain(|argument| argument != "--demo");
+    let shutdown_requested = Arc::new(AtomicBool::new(false));
+    if args.is_empty() {
+        register_shutdown_signal(Arc::clone(&shutdown_requested));
+    }
 
     if use_demo {
         let pal = PalHandle::new(PalDemo::new(args));
-        Cli::with_database_factory(pal, || Ok(Box::new(InMemoryDatabase::new()))).run()
+        Cli::with_database_factory(pal, || Ok(Box::new(InMemoryDatabase::new())))
+            .with_shutdown_requested(shutdown_requested)
+            .run()
     } else {
         let pal = PalHandle::new(PalReal::new());
-        Cli::new(pal).run()
+        Cli::new(pal)
+            .with_shutdown_requested(shutdown_requested)
+            .run()
+    }
+}
+
+fn register_shutdown_signal(shutdown_requested: Arc<AtomicBool>) {
+    if let Err(error) =
+        signal_hook::flag::register(signal_hook::consts::signal::SIGTERM, shutdown_requested)
+    {
+        eprintln!("warning: failed to register SIGTERM handler: {error}");
     }
 }

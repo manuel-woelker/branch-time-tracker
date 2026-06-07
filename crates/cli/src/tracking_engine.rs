@@ -7,7 +7,7 @@ use crate::branch_event_row::{BranchEventRow, ParseBranchEventRowError, parse_br
 use crate::database::{
     BorrowedKeyValuePair, Database, DatabaseError, DatabaseHandle, KeyValuePair,
 };
-use crate::event::BranchEvent;
+use crate::event::{BranchEvent, BranchEventError};
 
 const ALL_STORED_EVENTS_START_KEY: &str = "";
 const ALL_STORED_EVENTS_END_KEY: &str = "\u{10ffff}";
@@ -67,6 +67,11 @@ impl TrackingEngine {
         &*self.database
     }
 
+    pub fn store_branch_event(&mut self, event: BranchEvent) -> TrackingEngineResult<()> {
+        self.handle_event(EngineEvent::BranchEvent { event })?;
+        Ok(())
+    }
+
     fn handle_event(&mut self, event: EngineEvent) -> TrackingEngineResult<bool> {
         match event {
             EngineEvent::BranchEvent { event } => {
@@ -110,6 +115,7 @@ pub type TrackingEngineResult<T> = Result<T, TrackingEngineError>;
 
 #[derive(Debug)]
 pub enum TrackingEngineError {
+    BranchEvent(BranchEventError),
     Database(DatabaseError),
     ParseBranchEventRow(ParseBranchEventRowError),
 }
@@ -117,6 +123,9 @@ pub enum TrackingEngineError {
 impl Display for TrackingEngineError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
+            TrackingEngineError::BranchEvent(source) => {
+                write!(formatter, "tracking engine branch event error: {source}")
+            }
             TrackingEngineError::Database(source) => {
                 write!(formatter, "tracking engine database error: {source}")
             }
@@ -130,6 +139,7 @@ impl Display for TrackingEngineError {
 impl Error for TrackingEngineError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            TrackingEngineError::BranchEvent(source) => Some(source),
             TrackingEngineError::Database(source) => Some(source),
             TrackingEngineError::ParseBranchEventRow(source) => Some(source),
         }
@@ -139,6 +149,12 @@ impl Error for TrackingEngineError {
 impl From<DatabaseError> for TrackingEngineError {
     fn from(value: DatabaseError) -> Self {
         Self::Database(value)
+    }
+}
+
+impl From<BranchEventError> for TrackingEngineError {
+    fn from(value: BranchEventError) -> Self {
+        Self::BranchEvent(value)
     }
 }
 

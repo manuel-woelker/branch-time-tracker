@@ -309,8 +309,8 @@ fn branches_panel(area: Rect, state: &UiState) -> Table<'static> {
         .map(|branch| {
             Row::new([
                 Cell::from(branch.repository_name().to_owned()),
-                Cell::from(branch.branch_name().to_owned()),
                 Cell::from(format_duration(branch.duration())),
+                Cell::from(branch.branch_name().to_owned()),
             ])
             .style(branch_row_style(
                 state,
@@ -324,25 +324,25 @@ fn branches_panel(area: Rect, state: &UiState) -> Table<'static> {
     rows.extend(std::iter::repeat_with(|| Row::new(["", "", ""])).take(spacer_count));
     rows.push(Row::new([
         Cell::from("Started"),
-        Cell::from(""),
         Cell::from(format_optional_local_time(summary.first_event_at())),
+        Cell::from(""),
     ]));
     rows.push(Row::new([
         Cell::from("Total"),
-        Cell::from(""),
         Cell::from(format_duration(summary.total_duration())),
+        Cell::from(""),
     ]));
 
     Table::new(
         rows,
         [
             Constraint::Length(22),
-            Constraint::Min(16),
             Constraint::Length(10),
+            Constraint::Min(16),
         ],
     )
     .header(
-        Row::new(["Repository", "Branch", "Time"])
+        Row::new(["Repository", "Time", "Branch"])
             .style(Style::default().add_modifier(Modifier::BOLD)),
     )
     .block(panel_block(selected_date.to_string()))
@@ -579,6 +579,37 @@ mod tests {
         assert!(output.contains("2h 15m"));
         assert!(output.contains("Started"));
         assert!(output.contains(&super::format_local_time(datetime(9, 0))));
+    }
+
+    #[test]
+    fn renders_time_column_between_repository_and_branch() {
+        let event = BranchEvent::start_watching(datetime(9, 0), "repo", "main")
+            .expect("event should be valid");
+        let summaries = summarize_events(&[event], datetime(11, 15));
+        let state = UiState::new(
+            datetime(11, 15),
+            summaries,
+            Some(datetime(11, 15).date_naive()),
+        );
+        let mut terminal =
+            Terminal::new(TestBackend::new(80, 10)).expect("test terminal should create");
+
+        terminal
+            .draw(|frame| render(frame, &state))
+            .expect("render should succeed");
+
+        let header = (0..terminal.backend().buffer().area().height)
+            .map(|y| buffer_line(terminal.backend().buffer(), y))
+            .find(|line| line.contains("Repository"))
+            .expect("summary header should render");
+        let repository_index = header
+            .find("Repository")
+            .expect("repository heading should render");
+        let time_index = header.find("Time").expect("time heading should render");
+        let branch_index = header.find("Branch").expect("branch heading should render");
+
+        assert!(repository_index < time_index);
+        assert!(time_index < branch_index);
     }
 
     #[test]

@@ -84,7 +84,11 @@ impl PollingFileWatcher {
                 .collect::<Vec<_>>();
 
             while !thread_stop_requested.load(Ordering::Relaxed) {
-                thread::sleep(WATCH_POLL_INTERVAL);
+                thread::park_timeout(WATCH_POLL_INTERVAL);
+
+                if thread_stop_requested.load(Ordering::Relaxed) {
+                    break;
+                }
 
                 let mut changed_files = Vec::new();
 
@@ -114,6 +118,7 @@ impl Drop for PollingFileWatcher {
         self.stop_requested.store(true, Ordering::Relaxed);
 
         if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
             let _ = thread.join();
         }
     }

@@ -124,8 +124,8 @@ pub fn run_tracking_ui_with_shutdown(
             .with_view_mode(view_mode);
         terminal.draw(|frame| render(frame, &state))?;
 
-        if poll(UI_TICK)? {
-            match ui_command(read()?) {
+        if let Some(event) = next_ui_event(&shutdown_requested)? {
+            match ui_command(event) {
                 UiCommand::Quit => break,
                 UiCommand::SelectNewerDay => {
                     selected_date = move_selected_date(selected_date, &state.summaries, 1);
@@ -147,6 +147,33 @@ pub fn run_tracking_ui_with_shutdown(
     }
 
     Ok(())
+}
+
+fn next_ui_event(shutdown_requested: &AtomicBool) -> std::io::Result<Option<Event>> {
+    next_ui_event_with(shutdown_requested, || poll(UI_TICK), read)
+}
+
+fn next_ui_event_with(
+    shutdown_requested: &AtomicBool,
+    mut poll_event: impl FnMut() -> std::io::Result<bool>,
+    mut read_event: impl FnMut() -> std::io::Result<Event>,
+) -> std::io::Result<Option<Event>> {
+    loop {
+        if shutdown_requested.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+
+        match poll_event() {
+            Ok(false) => return Ok(None),
+            Ok(true) => match read_event() {
+                Ok(event) => return Ok(Some(event)),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -535,6 +562,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::style::Color;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use crate::event::BranchEvent;
     use crate::summary::summarize_events;
@@ -775,6 +803,23 @@ mod tests {
         ));
 
         assert_eq!(super::ui_command(event), super::UiCommand::ToggleEvents);
+    }
+
+    #[test]
+    fn exits_event_wait_when_shutdown_interrupts_polling() {
+        let shutdown_requested = AtomicBool::new(false);
+
+        let event = super::next_ui_event_with(
+            &shutdown_requested,
+            || {
+                shutdown_requested.store(true, Ordering::Relaxed);
+                Err(std::io::Error::from(std::io::ErrorKind::Interrupted))
+            },
+            || panic!("read should not run"),
+        )
+        .expect("interrupted polling should be retried");
+
+        assert_eq!(event, None);
     }
 
     #[test]

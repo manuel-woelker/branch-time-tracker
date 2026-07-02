@@ -47,9 +47,34 @@ fn main() -> ExitCode {
 }
 
 fn register_shutdown_signal(shutdown_requested: Arc<AtomicBool>) {
-    if let Err(error) =
-        signal_hook::flag::register(signal_hook::consts::signal::SIGTERM, shutdown_requested)
-    {
-        eprintln!("warning: failed to register SIGTERM handler: {error}");
+    use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
+
+    for (signal, name) in [(SIGTERM, "SIGTERM"), (SIGHUP, "SIGHUP"), (SIGINT, "SIGINT")] {
+        if let Err(error) = signal_hook::flag::register(signal, Arc::clone(&shutdown_requested)) {
+            eprintln!("warning: failed to register {name} handler: {error}");
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn sighup_requests_graceful_shutdown() {
+        let shutdown_requested = Arc::new(AtomicBool::new(false));
+        super::register_shutdown_signal(Arc::clone(&shutdown_requested));
+
+        signal_hook::low_level::raise(signal_hook::consts::signal::SIGHUP)
+            .expect("SIGHUP should raise");
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !shutdown_requested.load(Ordering::Relaxed) && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+
+        assert!(shutdown_requested.load(Ordering::Relaxed));
     }
 }

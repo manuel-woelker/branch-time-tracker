@@ -145,23 +145,27 @@ impl Cli {
             active_projects.push(active_project);
         }
 
-        if let Err(error) = run_tracking_ui_with_shutdown(
+        let ui_result = run_tracking_ui_with_shutdown(
             &mut engine,
             || self.pal.current_datetime(),
             Arc::clone(&self.shutdown_requested),
-        ) {
-            self.write_stderr_line(&format!("error: {error}"));
-            return ExitCode::FAILURE;
-        }
-
-        if let Err(error) =
-            write_shutdown_events(&mut engine, &active_projects, self.pal.current_datetime())
-        {
-            self.write_stderr_line(&format!("error: {error}"));
-            return ExitCode::FAILURE;
-        }
+        );
+        stop_file_watchers(&mut active_projects);
+        let shutdown_result =
+            write_shutdown_events(&mut engine, &active_projects, self.pal.current_datetime());
 
         drop(active_projects);
+
+        if let Err(error) = ui_result {
+            self.write_stderr_line(&format!("error: {error}"));
+            return ExitCode::FAILURE;
+        }
+
+        if let Err(error) = shutdown_result {
+            self.write_stderr_line(&format!("error: {error}"));
+            return ExitCode::FAILURE;
+        }
+
         ExitCode::SUCCESS
     }
 
@@ -321,7 +325,7 @@ impl Cli {
 struct ActiveWatchedProject {
     repository_name: String,
     current_branch_name: Arc<Mutex<String>>,
-    _watcher: Option<Box<dyn FileWatcher>>,
+    watcher: Option<Box<dyn FileWatcher>>,
 }
 
 impl ActiveWatchedProject {
@@ -330,7 +334,7 @@ impl ActiveWatchedProject {
         Self {
             repository_name: repository_name.into(),
             current_branch_name,
-            _watcher: None,
+            watcher: None,
         }
     }
 
@@ -342,8 +346,14 @@ impl ActiveWatchedProject {
         Self {
             repository_name: repository_name.into(),
             current_branch_name,
-            _watcher: Some(watcher),
+            watcher: Some(watcher),
         }
+    }
+}
+
+fn stop_file_watchers(active_projects: &mut [ActiveWatchedProject]) {
+    for active_project in active_projects {
+        active_project.watcher.take();
     }
 }
 
@@ -381,13 +391,17 @@ fn write_shutdown_events(
 
 #[cfg(test)]
 mod tests {
-    use crate::cli::{ActiveWatchedProject, Cli, write_end_watching_events, write_shutdown_events};
+    use crate::cli::{
+        ActiveWatchedProject, Cli, stop_file_watchers, write_end_watching_events,
+        write_shutdown_events,
+    };
     use crate::database::InMemoryDatabase;
-    use crate::pal::PalHandle;
+    use crate::pal::{FileWatcher, PalHandle};
     use crate::pal_mock::PalMock;
     use crate::tracking_engine::TrackingEngine;
     use chrono::{TimeZone, Utc};
     use std::process::ExitCode;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -558,6 +572,35 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn stops_file_watchers_before_shutdown_events() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let mut active_projects = vec![ActiveWatchedProject::with_watcher(
+            "repo",
+            Arc::new(Mutex::new("main".to_owned())),
+            Box::new(TestFileWatcher {
+                dropped: Arc::clone(&dropped),
+            }),
+        )];
+
+        stop_file_watchers(&mut active_projects);
+
+        assert!(dropped.load(Ordering::Relaxed));
+    }
+
+    #[derive(Debug)]
+    struct TestFileWatcher {
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Drop for TestFileWatcher {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::Relaxed);
+        }
+    }
+
+    impl FileWatcher for TestFileWatcher {}
 
     fn test_datetime(hour: u32) -> chrono::DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 6, 6, hour, 0, 0)

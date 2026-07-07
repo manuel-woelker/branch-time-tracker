@@ -12,6 +12,8 @@ pub trait Pal: Debug + Send + Sync + 'static {
 
     fn read_file_to_string(&self, path: &Path) -> std::io::Result<String>;
 
+    fn write_file(&self, path: &Path, contents: &str) -> std::io::Result<()>;
+
     fn write_stdout_line(&self, line: &str) -> std::io::Result<()>;
 
     fn write_stderr_line(&self, line: &str) -> std::io::Result<()>;

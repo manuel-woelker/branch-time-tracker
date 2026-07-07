@@ -39,7 +39,6 @@ dependencies = [
  "ratatui",
  "redb",
  "serde",
- "signal-hook",
  "toml",
 ]
 

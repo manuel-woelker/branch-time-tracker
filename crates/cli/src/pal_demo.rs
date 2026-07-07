@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt::{Debug, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,6 +41,7 @@ struct PalDemoInner {
     datetime_index: i64,
     last_datetime: DateTime<Utc>,
     pending_event_datetime: Option<DateTime<Utc>>,
+    files: HashMap<PathBuf, String>,
 }
 
 impl PalDemo {
@@ -51,6 +53,7 @@ impl PalDemo {
                 datetime_index: 0,
                 last_datetime: demo_datetime(2026, 6, 3, 9, 0),
                 pending_event_datetime: None,
+                files: HashMap::new(),
             })),
         }
     }
@@ -92,10 +95,30 @@ impl Pal for PalDemo {
             return Ok(DEMO_CONFIG.to_owned());
         }
 
+        if let Some(contents) = self
+            .inner
+            .lock()
+            .expect("demo PAL lock should not be poisoned")
+            .files
+            .get(path)
+            .cloned()
+        {
+            return Ok(contents);
+        }
+
         Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             format!("demo file '{}' does not exist", path.display()),
         ))
+    }
+
+    fn write_file(&self, path: &Path, contents: &str) -> std::io::Result<()> {
+        self.inner
+            .lock()
+            .expect("demo PAL lock should not be poisoned")
+            .files
+            .insert(path.to_path_buf(), contents.to_owned());
+        Ok(())
     }
 
     fn write_stdout_line(&self, line: &str) -> std::io::Result<()> {

@@ -1,8 +1,6 @@
 use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::io::{Stdout, stdout};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
@@ -18,9 +16,9 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Cell, Clear, List, ListItem, Paragraph, Row, Table};
 use ratatui::{Frame, Terminal};
 
+use crate::active_branch::{ActiveBranch, active_branches};
 use crate::branch_event_row::parse_branch_event_row;
 use crate::database::KeyValuePair;
-use crate::event::{BranchEvent, EventKind};
 use crate::summary::{DailyBranchSummary, summarize_events};
 use crate::tracking_engine::{TrackingEngine, TrackingEngineError};
 
@@ -32,7 +30,7 @@ pub struct UiState {
     summaries: Vec<DailyBranchSummary>,
     selected_date: Option<NaiveDate>,
     event_rows: Vec<KeyValuePair>,
-    current_branches: Vec<CurrentBranchState>,
+    current_branches: Vec<ActiveBranch>,
     view_mode: UiViewMode,
 }
 
@@ -57,7 +55,7 @@ impl UiState {
         self
     }
 
-    fn with_current_branches(mut self, current_branches: Vec<CurrentBranchState>) -> Self {
+    fn with_current_branches(mut self, current_branches: Vec<ActiveBranch>) -> Self {
         self.current_branches = current_branches;
         self
     }
@@ -68,42 +66,24 @@ impl UiState {
     }
 }
 
-#[derive(Debug, Clone, Eq, PartialEq)]
-struct CurrentBranchState {
-    repository_name: String,
-    branch_name: String,
-}
-
-impl CurrentBranchState {
-    fn new(repository_name: impl Into<String>, branch_name: impl Into<String>) -> Self {
-        Self {
-            repository_name: repository_name.into(),
-            branch_name: branch_name.into(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum UiViewMode {
     Summary,
     Events,
 }
 
-pub fn run_tracking_ui_with_shutdown(
+pub fn run_tracking_ui(
     engine: &mut TrackingEngine,
     mut now: impl FnMut() -> DateTime<Utc>,
-    shutdown_requested: Arc<AtomicBool>,
+    mut update_heartbeat: impl FnMut(DateTime<Utc>) -> std::io::Result<()>,
 ) -> RunTrackingUiResult<()> {
     let mut terminal = TerminalGuard::enter()?;
     let mut selected_date = None;
     let mut user_selected_date = false;
     let mut view_mode = UiViewMode::Summary;
+    let mut last_heartbeat_minute = None;
 
     loop {
-        if shutdown_requested.load(Ordering::Relaxed) {
-            break;
-        }
-
         engine.drain_pending()?;
         let event_rows = engine.stored_event_rows()?;
         let events = event_rows
@@ -112,6 +92,11 @@ pub fn run_tracking_ui_with_shutdown(
             .collect::<Result<Vec<_>, _>>()
             .map_err(TrackingEngineError::ParseBranchEventRow)?;
         let current_datetime = now();
+        update_heartbeat_if_due(
+            &mut last_heartbeat_minute,
+            current_datetime,
+            &mut update_heartbeat,
+        )?;
         let summaries = summarize_events(&events, current_datetime);
         selected_date = if user_selected_date {
             normalize_selected_date(selected_date, &summaries)
@@ -120,12 +105,12 @@ pub fn run_tracking_ui_with_shutdown(
         };
         let state = UiState::new(current_datetime, summaries, selected_date)
             .with_event_rows(event_rows)
-            .with_current_branches(current_branches(&events))
+            .with_current_branches(active_branches(&events))
             .with_view_mode(view_mode);
         terminal.draw(|frame| render(frame, &state))?;
 
-        if let Some(event) = next_ui_event(&shutdown_requested)? {
-            match ui_command(event) {
+        if poll(UI_TICK)? {
+            match ui_command(read()?) {
                 UiCommand::Quit => break,
                 UiCommand::SelectNewerDay => {
                     selected_date = move_selected_date(selected_date, &state.summaries, 1);
@@ -149,31 +134,23 @@ pub fn run_tracking_ui_with_shutdown(
     Ok(())
 }
 
-fn next_ui_event(shutdown_requested: &AtomicBool) -> std::io::Result<Option<Event>> {
-    next_ui_event_with(shutdown_requested, || poll(UI_TICK), read)
+fn minute_index(datetime: DateTime<Utc>) -> i64 {
+    datetime.timestamp().div_euclid(60)
 }
 
-fn next_ui_event_with(
-    shutdown_requested: &AtomicBool,
-    mut poll_event: impl FnMut() -> std::io::Result<bool>,
-    mut read_event: impl FnMut() -> std::io::Result<Event>,
-) -> std::io::Result<Option<Event>> {
-    loop {
-        if shutdown_requested.load(Ordering::Relaxed) {
-            return Ok(None);
-        }
-
-        match poll_event() {
-            Ok(false) => return Ok(None),
-            Ok(true) => match read_event() {
-                Ok(event) => return Ok(Some(event)),
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        }
+fn update_heartbeat_if_due(
+    last_heartbeat_minute: &mut Option<i64>,
+    datetime: DateTime<Utc>,
+    update_heartbeat: &mut impl FnMut(DateTime<Utc>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let heartbeat_minute = minute_index(datetime);
+    if *last_heartbeat_minute == Some(heartbeat_minute) {
+        return Ok(());
     }
+
+    update_heartbeat(datetime)?;
+    *last_heartbeat_minute = Some(heartbeat_minute);
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -385,51 +362,9 @@ fn branch_row_style(state: &UiState, repository_name: &str, branch_name: &str) -
 
 fn is_current_branch(state: &UiState, repository_name: &str, branch_name: &str) -> bool {
     state.current_branches.iter().any(|current_branch| {
-        current_branch.repository_name == repository_name
-            && current_branch.branch_name == branch_name
+        current_branch.repository_name() == repository_name
+            && current_branch.branch_name() == branch_name
     })
-}
-
-fn current_branches(events: &[BranchEvent]) -> Vec<CurrentBranchState> {
-    let mut events = events.to_vec();
-    events.sort_by_key(BranchEvent::datetime);
-    let mut current_branches = Vec::<CurrentBranchState>::new();
-
-    for event in events {
-        match event.kind() {
-            EventKind::StartWatching { branch_name } => {
-                set_current_branch(&mut current_branches, event.repository_name(), branch_name)
-            }
-            EventKind::SwitchBranch { current_branch, .. } => set_current_branch(
-                &mut current_branches,
-                event.repository_name(),
-                current_branch,
-            ),
-            EventKind::EndWatching => {
-                current_branches.retain(|current_branch| {
-                    current_branch.repository_name != event.repository_name()
-                });
-            }
-        }
-    }
-
-    current_branches
-}
-
-fn set_current_branch(
-    current_branches: &mut Vec<CurrentBranchState>,
-    repository_name: &str,
-    branch_name: &str,
-) {
-    if let Some(current_branch) = current_branches
-        .iter_mut()
-        .find(|current_branch| current_branch.repository_name == repository_name)
-    {
-        current_branch.branch_name = branch_name.to_owned();
-        return;
-    }
-
-    current_branches.push(CurrentBranchState::new(repository_name, branch_name));
 }
 
 fn events_list(state: &UiState) -> List<'static> {
@@ -562,8 +497,8 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::style::Color;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
+    use crate::active_branch::ActiveBranch;
     use crate::event::BranchEvent;
     use crate::summary::summarize_events;
 
@@ -650,7 +585,7 @@ mod tests {
             summaries,
             Some(datetime(11, 15).date_naive()),
         )
-        .with_current_branches(vec![super::CurrentBranchState::new("repo", "main")]);
+        .with_current_branches(vec![ActiveBranch::new("repo", "main")]);
         let mut terminal =
             Terminal::new(TestBackend::new(80, 10)).expect("test terminal should create");
 
@@ -667,38 +602,6 @@ mod tests {
             .expect("current branch row should render");
 
         assert!(buffer_line_has_color(buffer, row, Color::Green));
-    }
-
-    #[test]
-    fn tracks_current_branches_from_events() {
-        let events = [
-            BranchEvent::start_watching(datetime(9, 0), "repo", "main")
-                .expect("event should be valid"),
-            BranchEvent::switch_branch(datetime(10, 0), "repo", "main", "feature")
-                .expect("event should be valid"),
-            BranchEvent::start_watching(datetime(9, 30), "other", "docs")
-                .expect("event should be valid"),
-        ];
-
-        assert_eq!(
-            super::current_branches(&events),
-            vec![
-                super::CurrentBranchState::new("repo", "feature"),
-                super::CurrentBranchState::new("other", "docs"),
-            ]
-        );
-    }
-
-    #[test]
-    fn clears_current_branch_after_end_watching() {
-        let events = [
-            BranchEvent::start_watching(datetime(9, 0), "repo", "main")
-                .expect("event should be valid"),
-            BranchEvent::end_watching(datetime(10, 0), "repo", "main")
-                .expect("event should be valid"),
-        ];
-
-        assert_eq!(super::current_branches(&events), Vec::new());
     }
 
     #[test]
@@ -806,20 +709,38 @@ mod tests {
     }
 
     #[test]
-    fn exits_event_wait_when_shutdown_interrupts_polling() {
-        let shutdown_requested = AtomicBool::new(false);
+    fn heartbeat_minute_changes_once_per_minute() {
+        assert_eq!(
+            super::minute_index(datetime(9, 0)),
+            super::minute_index(datetime(9, 0) + chrono::Duration::seconds(59))
+        );
+        assert_ne!(
+            super::minute_index(datetime(9, 0)),
+            super::minute_index(datetime(9, 1))
+        );
+    }
 
-        let event = super::next_ui_event_with(
-            &shutdown_requested,
-            || {
-                shutdown_requested.store(true, Ordering::Relaxed);
-                Err(std::io::Error::from(std::io::ErrorKind::Interrupted))
-            },
-            || panic!("read should not run"),
+    #[test]
+    fn updates_heartbeat_immediately_and_once_per_minute() {
+        let mut last_heartbeat_minute = None;
+        let mut updates = Vec::new();
+        let mut update = |datetime| {
+            updates.push(datetime);
+            Ok(())
+        };
+
+        super::update_heartbeat_if_due(&mut last_heartbeat_minute, datetime(9, 0), &mut update)
+            .expect("initial heartbeat should update");
+        super::update_heartbeat_if_due(
+            &mut last_heartbeat_minute,
+            datetime(9, 0) + chrono::Duration::seconds(59),
+            &mut update,
         )
-        .expect("interrupted polling should be retried");
+        .expect("same minute should succeed");
+        super::update_heartbeat_if_due(&mut last_heartbeat_minute, datetime(9, 1), &mut update)
+            .expect("next minute should update");
 
-        assert_eq!(event, None);
+        assert_eq!(updates, vec![datetime(9, 0), datetime(9, 1)]);
     }
 
     #[test]

@@ -36,6 +36,10 @@ impl Pal for PalReal {
         std::fs::read_to_string(path)
     }
 
+    fn write_file(&self, path: &Path, contents: &str) -> std::io::Result<()> {
+        std::fs::write(path, contents)
+    }
+
     fn write_stdout_line(&self, line: &str) -> std::io::Result<()> {
         println!("{line}");
         Ok(())
@@ -142,5 +146,32 @@ fn file_state(path: &Path) -> FileState {
             modified_at: None,
             length: None,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::pal::Pal;
+
+    use super::PalReal;
+
+    #[test]
+    fn write_file_truncates_existing_contents() {
+        let path = std::env::temp_dir().join(format!(
+            "branch-time-tracker-pal-write-test-{}",
+            std::process::id()
+        ));
+        let pal = PalReal::new();
+
+        pal.write_file(&path, "2026-07-07T10:42:30+00:00")
+            .expect("initial contents should write");
+        pal.write_file(&path, "short")
+            .expect("replacement contents should write");
+
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("contents should read"),
+            "short"
+        );
+        let _ = std::fs::remove_file(path);
     }
 }

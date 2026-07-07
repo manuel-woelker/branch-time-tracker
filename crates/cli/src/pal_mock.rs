@@ -65,6 +65,15 @@ impl PalMock {
             .insert(path.into(), content.into());
     }
 
+    pub fn file_contents(&self, path: impl AsRef<Path>) -> Option<String> {
+        self.inner
+            .read()
+            .expect("mock PAL lock should not be poisoned")
+            .files
+            .get(path.as_ref())
+            .cloned()
+    }
+
     pub fn set_args(&self, args: impl IntoIterator<Item = impl Into<String>>) {
         self.inner
             .write()
@@ -155,6 +164,15 @@ impl Pal for PalMock {
                     format!("file '{}' does not exist", path.display()),
                 )
             })
+    }
+
+    fn write_file(&self, path: &Path, contents: &str) -> std::io::Result<()> {
+        self.inner
+            .write()
+            .expect("mock PAL lock should not be poisoned")
+            .files
+            .insert(path.to_path_buf(), contents.to_owned());
+        Ok(())
     }
 
     fn write_stdout_line(&self, line: &str) -> std::io::Result<()> {

@@ -3,18 +3,19 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
 use std::thread;
 
 use chrono::{DateTime, Utc};
 
+use crate::active_branch::active_branches;
 use crate::config::Config;
 use crate::database::{DatabaseHandle, DatabaseResult, RedbDatabase};
 use crate::event::BranchEvent;
 use crate::git::{CurrentBranch, current_branch};
+use crate::heartbeat::{read_heartbeat, write_heartbeat};
 use crate::pal::{FileChangeEvent, FileWatcher, PalHandle};
 use crate::tracking_engine::{EngineEvent, TrackingEngine, TrackingEngineResult};
-use crate::ui::run_tracking_ui_with_shutdown;
+use crate::ui::run_tracking_ui;
 
 const DEFAULT_CONFIG_PATH: &str = "branch-time-tracker.toml";
 const DEFAULT_DATABASE_PATH: &str = ".branch-time-tracker.redb";
@@ -23,7 +24,6 @@ const DEFAULT_DATABASE_PATH: &str = ".branch-time-tracker.redb";
 pub struct Cli {
     pal: PalHandle,
     database_factory: Arc<dyn Fn() -> DatabaseResult<DatabaseHandle> + Send + Sync>,
-    shutdown_requested: Arc<AtomicBool>,
 }
 
 impl Cli {
@@ -40,13 +40,7 @@ impl Cli {
         Self {
             pal,
             database_factory: Arc::new(database_factory),
-            shutdown_requested: Arc::new(AtomicBool::new(false)),
         }
-    }
-
-    pub fn with_shutdown_requested(mut self, shutdown_requested: Arc<AtomicBool>) -> Self {
-        self.shutdown_requested = shutdown_requested;
-        self
     }
 
     pub fn run(&self) -> ExitCode {
@@ -96,6 +90,20 @@ impl Cli {
         };
 
         let mut engine = TrackingEngine::new(database);
+        let previous_heartbeat = match read_heartbeat(&*self.pal) {
+            Ok(previous_heartbeat) => previous_heartbeat,
+            Err(error) => {
+                self.write_stderr_line(&format!("error: {error}"));
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Some(previous_heartbeat) = previous_heartbeat
+            && let Err(error) = write_recovered_end_events(&mut engine, previous_heartbeat)
+        {
+            self.write_stderr_line(&format!("error: {error}"));
+            return ExitCode::FAILURE;
+        }
+
         let engine_sender = engine.sender();
         let mut active_projects = Vec::new();
 
@@ -145,10 +153,10 @@ impl Cli {
             active_projects.push(active_project);
         }
 
-        let ui_result = run_tracking_ui_with_shutdown(
+        let ui_result = run_tracking_ui(
             &mut engine,
             || self.pal.current_datetime(),
-            Arc::clone(&self.shutdown_requested),
+            |datetime| write_heartbeat(&*self.pal, datetime),
         );
         stop_file_watchers(&mut active_projects);
         let shutdown_result =
@@ -389,11 +397,29 @@ fn write_shutdown_events(
     write_end_watching_events(engine, active_projects, datetime)
 }
 
+fn write_recovered_end_events(
+    engine: &mut TrackingEngine,
+    datetime: DateTime<Utc>,
+) -> TrackingEngineResult<()> {
+    let events = engine.stored_branch_events()?;
+
+    for active_branch in active_branches(&events) {
+        let event = BranchEvent::end_watching(
+            datetime,
+            active_branch.repository_name(),
+            active_branch.branch_name(),
+        )?;
+        engine.store_branch_event(event)?;
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::cli::{
         ActiveWatchedProject, Cli, stop_file_watchers, write_end_watching_events,
-        write_shutdown_events,
+        write_recovered_end_events, write_shutdown_events,
     };
     use crate::database::InMemoryDatabase;
     use crate::pal::{FileWatcher, PalHandle};
@@ -570,6 +596,65 @@ mod tests {
                     "end_watching\tfeature"
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn recovers_end_event_for_active_stored_branch() {
+        let mut engine = TrackingEngine::new(Box::new(InMemoryDatabase::new()));
+        engine
+            .store_branch_event(
+                crate::event::BranchEvent::start_watching(test_datetime(9), "repo", "main")
+                    .expect("start event should be valid"),
+            )
+            .expect("start event should store");
+
+        write_recovered_end_events(&mut engine, test_datetime(12))
+            .expect("recovered end event should store");
+
+        assert_eq!(
+            engine
+                .database()
+                .get_range("2026-06-06", "2026-06-07")
+                .expect("stored rows should load"),
+            vec![
+                crate::database::KeyValuePair::new(
+                    "2026-06-06T09:00:00+00:00:repo",
+                    "start_watching\tmain"
+                ),
+                crate::database::KeyValuePair::new(
+                    "2026-06-06T12:00:00+00:00:repo",
+                    "end_watching\tmain"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn recovery_does_not_duplicate_ended_session() {
+        let mut engine = TrackingEngine::new(Box::new(InMemoryDatabase::new()));
+        engine
+            .store_branch_event(
+                crate::event::BranchEvent::start_watching(test_datetime(9), "repo", "main")
+                    .expect("start event should be valid"),
+            )
+            .expect("start event should store");
+        engine
+            .store_branch_event(
+                crate::event::BranchEvent::end_watching(test_datetime(10), "repo", "main")
+                    .expect("end event should be valid"),
+            )
+            .expect("end event should store");
+
+        write_recovered_end_events(&mut engine, test_datetime(12))
+            .expect("recovery should succeed");
+
+        assert_eq!(
+            engine
+                .stored_branch_events()
+                .expect("events should load")
+                .len(),
+            2
         );
     }
 

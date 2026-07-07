@@ -34,6 +34,14 @@ When the currently checked out branch changes in a tracked directory, the CLI re
 Events are written to an embedded key-value store.
 The key space is organized by event date so daily summaries can be extracted efficiently without scanning unrelated history.
 
+## How are interrupted sessions recovered?
+
+While tracking, the CLI writes the current ISO timestamp to `.branch-time-tracker.heartbeat` once per minute.
+The file is truncated on each update without an explicit flush or filesystem sync.
+
+On the next startup, the tracker reads that timestamp and closes any branch sessions that are still active in the event database.
+This bounds time attributed after a crash or computer shutdown to the last recorded heartbeat.
+
 ## What does the configuration look like?
 
 The CLI reads a TOML configuration file with `[[projects]]` entries.
@@ -89,7 +97,8 @@ The repository currently contains:
 - a PAL abstraction for testable file, process, watcher, and time behavior
 - Git current-branch detection
 - branch event modeling
-- in-memory key-value event storage
+- persistent `redb` event storage with an in-memory demo backend
+- heartbeat-based recovery for interrupted tracking sessions
 - tab-delimited branch event row parsing and emitting
 - daily UTC branch-time summary calculation
 - a basic `ratatui` terminal UI
